@@ -1,0 +1,10 @@
+@import "../theme/tokens.css";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  background: var(--bg-cream);
+  color: var(--text-dark);
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}

@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+sqlalchemy
+alembic
+psycopg[binary]
+pgvector
+celery
+redis
+pydantic
+langgraph
+anthropic
+voyageai
+pydantic-settings
+itsdangerous
+httpx

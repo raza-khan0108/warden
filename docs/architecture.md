@@ -1,0 +1,80 @@
+# Warden — Architecture
+
+## System diagram
+```
+Next.js UI ──► FastAPI API ──► Postgres (pgvector, FTS)
+                 │  ▲            Redis · S3/MinIO
+   GitHub        │  │
+   webhooks ─────┤  └── Celery workers (clone, chunk, embed)
+                 ▼
+          Agent service (LangGraph)
+                 ▼
+          MCP gateway ── policy engine ──► GitHub MCP server
+                 │
+                 └─ read: auto-allow · write: create approval, wait
+
+Tracing: Langfuse / OpenTelemetry
+```
+
+## Key decisions
+- GitHub App (not just OAuth) for repo access — gives webhooks and
+  fine-grained, revocable permissions.
+- Postgres only for V1 — no separate search engine. pgvector + full-text
+  search (hybrid) is enough at this scale.
+- LangGraph interrupts pause the agent at write tools until a human
+  approves. This is the product's core differentiator, not an
+  afterthought — treat it as such in code review.
+- Every tool call — read or write — passes through the MCP gateway and
+  the policy engine. No agent calls GitHub directly.
+
+## Data model
+
+**Tenancy**
+- `organizations`
+- `users`
+- `memberships(user_id, org_id, role)`
+- `integrations(org_id, type, installation_id, encrypted_creds)`
+
+**Content**
+- `repositories(org_id, last_indexed_sha, index_status)`
+- `documents(org_id, repository_id, source_type, path, url, commit_sha, content_hash, version)`
+- `chunks(document_id, text, symbol, start_line, end_line, embedding, tsv, embedding_model, metadata)`
+
+**Jobs**
+- `ingestion_jobs(repository_id, kind, status, attempts, error)`
+
+**Chat**
+- `conversations(org_id, user_id)`
+- `messages(conversation_id, role, content, citations jsonb, trace_id)`
+
+**Agents**
+- `agents(org_id, name, prompt, model, allowed_tools, version)`
+- `agent_runs(agent_id, trigger, status, tokens, cost)`
+- `tool_calls(agent_run_id, tool, args, risk, status, result)`
+
+**Governance**
+- `tool_policies(tool, risk, requires_approval)`
+- `approvals(tool_call_id, decided_by, decision, reason, decided_at)`
+- `audit_logs(org_id, actor, action, target, metadata, ts)` — append-only
+
+**Evals**
+- `eval_sets(org_id, name)`
+- `eval_cases(eval_set_id, question, expected_chunks, expected_answer)`
+- `eval_runs(eval_set_id, agent_version, started_at)`
+- `eval_results(eval_run_id, eval_case_id, retrieval_hit, faithfulness_score)`
+
+Every org-scoped table carries `org_id` and every query filters on it —
+this is non-negotiable, see `CLAUDE.md`.
+
+## GitHub-URL-trick-inspired features
+
+| Pattern | Warden feature | Status |
+|---|---|---|
+| github.dev / github1s | In-app read-only code viewer over indexed repo | V1 |
+| `.diff` / `.patch` | PR diff view in the approval inbox | V1 |
+| blame view | Per-line author shown alongside citations | V1 (extend `chunks.metadata`) |
+| raw view | "Copy as text" on any cited file/chunk | V1 (trivial) |
+| gitdiagram | Architecture-diagram agent (Mermaid, from a `symbol_graph` table) | V1/V2 — new work |
+| gitingest | "Export for LLM" — flatten repo/selection to one text blob | V1 — new work, reused by agents too |
+| gitmcp | Warden's own GitHub MCP integration | V1 (already core scope) |
+| deepwiki | Warden's RAG chat + citations | V1 (already core scope) |

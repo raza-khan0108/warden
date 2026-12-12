@@ -1,0 +1,46 @@
+/* Warden Cream — design tokens
+   Extracted from the mobile-app design reference.
+   frontend-agent: pull from these variables, don't hardcode hex values
+   in components. */
+
+:root {
+  /* Surfaces */
+  --bg-cream: #EEEADD;
+  --bg-dark: #1C1B18;
+  --border-soft: #D8D3C2;
+
+  /* Accent */
+  --accent: #E8622E;
+  --accent-hover: #D4551F;
+
+  /* Text */
+  --text-dark: #1A1A17;
+  --text-light: #F5F2E6;
+
+  /* Chips (reviewer/attendee avatars) */
+  --chip-blue: #A9C8E0;
+  --chip-green: #B7D9AE;
+
+  /* Status pills */
+  --status-pending-bg: #E5E2D5;
+  --status-pending-text: #1A1A17;
+  --status-active-bg: #1A1A17;
+  --status-active-text: #F5F2E6;
+
+  /* Shape */
+  --radius-card: 22px;
+  --radius-pill: 999px;
+
+  /* Spacing scale */
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 20px;
+  --space-xl: 28px;
+}
+
+/* Tailwind usage: map these in tailwind.config.ts under theme.extend.colors
+   as e.g. bg: { cream: "var(--bg-cream)", dark: "var(--bg-dark)" },
+   accent: "var(--accent)", etc. Components should use classes like
+   bg-cream, bg-dark, text-light, rounded-card, rounded-pill — never
+   arbitrary hex values. */
