@@ -3,7 +3,8 @@
 Warden indexes GitHub repos, answers architecture questions with citations,
 reviews PRs, and takes approved actions through an MCP gateway. See
 `docs/architecture.md` for the full spec and `docs/v1-scope.md` for what's
-in/out of V1.
+in/out of V1. **`docs/progress.md` says what is built and what is next: read
+it first when resuming.**
 
 ## Tech stack
 - Backend: Python, FastAPI, SQLAlchemy, Alembic, Celery
