@@ -1,6 +1,6 @@
 # Warden build progress
 
-Read this first when resuming. Last updated 2026-12-13, after Week 2 (ingestion).
+Read this first when resuming. Last updated 2026-12-13, after Week 3 (retrieval/chat), uncommitted.
 Specs: `docs/architecture.md` (design, data model), `docs/v1-scope.md` (scope, 6-week plan),
 `CLAUDE.md` (rules, subagents, theme).
 
@@ -10,7 +10,8 @@ Specs: `docs/architecture.md` (design, data model), `docs/v1-scope.md` (scope, 6
 | 1 | Foundations: monorepo, Compose, Postgres+pgvector, GitHub login, orgs/roles, GitHub App install, CI | **Done**, verified against the real GitHub App |
 | UI | Warden Cream v2 theme from `docs/ui-reference/warden_design.jpg`, orgs page + create dialog | **Done** |
 | 2 | Ingestion: installation tokens, repo fetch, tree-sitter chunking, issues/PRs, embeddings, Celery jobs, job status UI, webhooks, LLM-export endpoint | **Done.** Verified live on GitHub + Redis + Celery on 2026-12-12; Voyage not yet (no key) |
-| 3-6 | Retrieval/chat, MCP gateway, PR agent + approvals, evals | not started |
+| 3 | Retrieval/chat: hybrid search, streaming chat + citations, code viewer, diagram agent, tracing, retrieval evals | **Built, verified live 2026-12-13, uncommitted.** Answer quality unverified (no Anthropic key) |
+| 4-6 | MCP gateway, PR agent + approvals, evals/hardening | not started |
 
 `main` is at `4710dee` (UI refresh), after `6318c8f` (Week 1 close-out) and `ae12b21` (Week 1).
 CI (`.github/workflows/ci.yml`) is green on `main`.
@@ -106,7 +107,80 @@ SegmentedControl, Button, TextField, Dialog, CreateOrgDialog). Pages: `/` (landi
 - Comment bodies from bots/third parties are ingested as text: treat retrieved issue/PR text as untrusted
   input in Week 4+ (prompt-injection surface).
 
-## Next: Week 3 (retrieval/chat)
+## Week 3: what was built (uncommitted)
+- **Migrations** `0006` (conversations, messages with citations jsonb + trace_id) and `0007` (blame_cache,
+  symbol_graph, agent_runs). All carry `org_id`. `agent_runs.agent_name` is plain text (no FK to `agents`; Week 4 adds it).
+  Applied to the dev DB on 2026-12-13.
+- **Search** `services/search.py`: pgvector cosine + `tsv` full-text (identifier-split OR query), RRF k=60, filters
+  org/repo/path/source type. Query embedder must equal stored `chunks.embedding_model` or it raises
+  `EmbeddingMismatchError` (HTTP 409). `GET /orgs/{org}/search`.
+- **LLM** `services/llm.py`: `AnthropicProvider` (model `ANTHROPIC_MODEL`, default `claude-sonnet-5-5`) and `FakeLLM`
+  (extractive, used when `ANTHROPIC_API_KEY` is empty or `ENV=test`). **Tracing** `services/tracing.py`: Langfuse
+  (`langfuse<3`, v2 client API) or no-op when keys are empty; `trace_id` is always generated and stored on messages.
+- **Chat** `services/chat.py`, `api/chat.py`: `POST /orgs/{org}/chat` (SSE: meta, delta, citations, done | error),
+  `GET /orgs/{org}/conversations[/{id}]` (own conversations only). Weak retrieval (no hits, or no FTS match and distance >
+  `CHAT_MAX_DISTANCE`) answers "couldn't find" without calling the LLM. Sources go to the model as delimited
+  `<source>` blocks, framed as untrusted data. Citations are kept only if they equal a retrieved chunk
+  (`[path@sha7:start-end]`). Chat is read-only, no tools.
+- **Viewer** `api/viewer.py`: `/repos/{id}/file` (from `documents.content`, `stale` flag) and `/blame` (lazy GitHub
+  GraphQL via `get_blame`, cached forever per `(repo, sha, path)` in `blame_cache`; no ingestion change).
+- **Diagram** `services/symbol_graph.py` (tree-sitter modules/imports/definitions for py/js/ts/tsx, built lazily and
+  rebuilt when `last_indexed_sha` changes), `agents/diagram.py` (LangGraph, deterministic, strict validator, fallback
+  to smaller caps, one `agent_runs` row per run), `GET /orgs/{org}/repos/{id}/diagram`.
+- **Evals** `evals/cases.jsonl` (18 cases) and `python -m app.evals.retrieval --org <uuid> [--repo <uuid>] [--k 5]`.
+  In the container: `docker compose exec -T backend python -m app.evals.retrieval --org ... --repo ...`.
+- **Frontend**: `/orgs/[orgId]/chat`, `/orgs/[orgId]/repos/[repoId]/diagram`, `CitationChip`, `CodeViewerDialog`
+  (Code / Raw / Blame), `MermaidDiagram` (mermaid 11.4.1, `securityLevel: strict`; the SVG is injected with
+  `dangerouslySetInnerHTML`, the only such use). `Dialog` gained a `wide` prop. Chat/Diagram links on `/orgs` and repos.
+- **Tests**: 401 backend, 92 frontend; lint and build clean. All offline. One bug found in review and fixed:
+  citation paths containing `[` or `]` (Next dynamic routes) were dropped.
+
+## Week 3 live verification (2026-12-13)
+- Chat "how does the webhook signature check work?" (fake LLM): 53 streamed deltas, 3 citations
+  (`api/webhooks.py` 19-24 `verify_signature`, 27-55 `github_webhook`, a test file). Clicking a chip opened the file
+  with lines 19-24 highlighted. Blame returned real author/commit/date from GitHub; second call served from cache.
+  Diagram rendered 40 nodes / 100 edges in headless Chrome.
+- **Retrieval eval @5 (local jina): 14/18 = 77.8%, MRR 0.527.** Misses: push-incremental, chunk-containers,
+  hybrid-rrf, task-advisory-lock. `webhook-hmac` ranked only 5th (a docs page above `verify_signature`).
+- Stale rows: the old `running` incremental job was marked failed by hand on 2026-12-13. The repo is still
+  `index_status=indexing` with `last_indexed_sha=3faaa13` while documents are at `881c55b`, so the diagram shows
+  `3faaa13` and the viewer flags files stale for that sha. **Re-index the repo** to reset it.
+
+## UI polish + worker fix (2026-12-13)
+- Repos page: new `RepoCard` (identity, status, summary, Chat / Diagram / Re-index actions, indexing progress), dashed
+  "Connect another repo" tile, `JobsList` (5 rows + show all, friendly kinds, relative time, duration, Retry on failed).
+  Chat page: history list (`GET /conversations`), docked composer, suggested questions, scope control, role labels,
+  Sources heading, Copy answer, New chat. Button gained variants; shared `StatusPill`, `Spinner`, `Skeleton`, `SelectField`.
+  115 frontend tests. Retry re-indexes the whole repo (the only endpoint), even for a failed Issues & PRs job.
+- **Worker OOM:** a re-index with Celery `--concurrency` 16 was OOM-killed (`OOMKilled=true`) and left a `running` job.
+  `docker-compose.yml` now runs the worker with `--concurrency=1`. Not yet confirmed by a completed re-index: the repo
+  is still `indexing` at `3faaa13` until you click Re-index once.
+
+## Weak-retrieval calibration (2026-12-13, local jina)
+- Measured the best vector distance among the top 8 hits for the 18 eval questions and 15 off-topic ones.
+  In-scope: 0.25 to 0.58. Off-topic: 0.46 to 0.79 (12 of 15 are >= 0.62).
+- `CHAT_MAX_DISTANCE` is now **0.62** and `is_weak` (`services/chat.py`) uses the **best distance among all hits**.
+  The old rule (a full-text match rescued any hit) refused only 5/15 off-topic questions, because common words match
+  anything. Full-text now decides only when distances are absent or meaningless (fake embedder).
+- Expected at 0.62: 0/18 in-scope refused, 12/15 off-topic refused. Not refused: "chocolate chip cookies" (0.46),
+  "train a puppy" (0.57), "moons of Jupiter" (0.60). Live check: webhook, Dialog and RRF questions answered with
+  citations; "capital of Australia" and "poem about the ocean" refused with no LLM call.
+- Small sample, one embedder. A real LLM can still say "not enough information" for borderline cases, since the system
+  prompt tells it to. Script used: a throwaway in the container; fold it into `app/evals/` if you want it repeatable.
+
+## Next / open
+- Add `line_range` to some eval cases. Re-run the calibration (below) if the embedding model changes.
+- Add `ANTHROPIC_API_KEY` (and Langfuse keys) to `.env` to test real answers and traces: the Anthropic and
+  Langfuse paths are covered by stubs only.
+- Diagram labels are file basenames, so duplicates (two `page.tsx`) look identical; first diagram request builds the
+  graph synchronously; only the 40 most-connected modules are drawn.
+- Chat retrieval does not filter `source_type`, so issue/PR chunks can be cited; the viewer returns 404 for those.
+- Conversation history is not loaded in the UI (`GET /conversations` exists, unused).
+- Styling choices outside the tokens, pending your call: accent-tinted line highlight, default mono font, dark
+  wrapper around `SegmentedControl`.
+- Nothing reaps stuck `running`/`queued` jobs; a dead worker leaves the repo blocked until fixed by hand.
+
+## Carried over from Week 2
 - FTS config is `simple`, so `parse_config` tokenises as `parse` + `config`: consider a code-aware tsvector
   or trigram (pg_trgm is installed) for identifier search.
 - Webhook dedupe is read-then-write (concurrent duplicates can both enqueue; harmless, jobs are idempotent).

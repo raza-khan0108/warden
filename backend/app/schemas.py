@@ -124,3 +124,107 @@ class ChunkOut(BaseModel):
     end_line: int
     embedding_model: str | None = None
     preview: str = Field(description="First 300 characters of the chunk text")
+
+
+class SearchHitOut(BaseModel):
+    chunk_id: uuid.UUID
+    document_id: uuid.UUID
+    repository_id: uuid.UUID
+    repo: str = Field(description="Repository full name (owner/name)")
+    path: str
+    sha: str | None = Field(default=None, description="Commit the chunk was indexed at")
+    start_line: int
+    end_line: int
+    symbol: str | None = None
+    text: str
+    source_type: str = Field(description="code | doc | issue | pr")
+    rrf: float = Field(description="Reciprocal rank fusion score (higher is better)")
+    vec_rank: int | None = Field(default=None, description="1-based rank in the vector leg")
+    fts_rank: int | None = Field(
+        default=None, description="1-based rank in the full-text leg; null if no FTS match"
+    )
+    fts_match: bool = Field(description="True if the chunk matched the full-text query")
+    distance: float | None = Field(
+        default=None, description="Cosine distance to the query (lower is closer); null if absent"
+    )
+
+
+class SearchOut(BaseModel):
+    query: str
+    hits: list[SearchHitOut]
+
+
+# ---- chat / conversations ----
+
+
+class ChatRequest(BaseModel):
+    conversation_id: uuid.UUID | None = Field(
+        default=None, description="Continue this conversation; omit to start a new one"
+    )
+    repo_id: uuid.UUID | None = Field(
+        default=None, description="Restrict retrieval to one repository of the org"
+    )
+    message: str = Field(min_length=1, max_length=4000, description="The user's question")
+
+
+class CitationOut(BaseModel):
+    path: str
+    sha: str = Field(description="Full commit sha (citations in text use the first 7 chars)")
+    start_line: int
+    end_line: int
+    repository_id: uuid.UUID
+    repo: str = Field(description="Repository full name (owner/name)")
+    chunk_id: uuid.UUID
+
+
+class MessageOut(BaseModel):
+    id: uuid.UUID
+    role: str = Field(description="user | assistant")
+    content: str
+    citations: list[CitationOut] = []
+    trace_id: str | None = None
+    created_at: datetime
+
+
+class ConversationOut(BaseModel):
+    id: uuid.UUID
+    repository_id: uuid.UUID | None = None
+    title: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ConversationDetailOut(ConversationOut):
+    messages: list[MessageOut]
+
+
+# ---- code viewer ----
+
+
+class FileOut(BaseModel):
+    path: str
+    sha: str | None = Field(description="Commit the stored content was indexed at")
+    content: str
+    language: str | None = None
+    line_count: int
+    stale: bool = Field(
+        description="True when the requested sha differs from the indexed commit of this file"
+    )
+    repo: str = Field(description="Repository full name (owner/name)")
+
+
+class BlameRangeOut(BaseModel):
+    start_line: int
+    end_line: int
+    author: str | None = None
+    login: str | None = None
+    date: str | None = None
+    commit_sha: str | None = None
+    message_summary: str | None = None
+
+
+class BlameOut(BaseModel):
+    path: str
+    sha: str
+    ranges: list[BlameRangeOut]
+    cached: bool = Field(description="True when served from blame_cache without calling GitHub")

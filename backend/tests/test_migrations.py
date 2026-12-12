@@ -10,6 +10,7 @@ from tests.conftest import alembic_config
 
 CORE = {"users", "organizations", "memberships", "integrations"}
 CONTENT = {"repositories", "documents", "chunks", "ingestion_jobs"}
+WEEK3 = {"conversations", "messages", "blame_cache", "symbol_graph", "agent_runs"}
 
 
 def _extensions():
@@ -26,12 +27,12 @@ def test_upgrade_downgrade_upgrade(migrated):
     try:
         command.downgrade(cfg, "base")
         tables = set(inspect(engine).get_table_names())
-        assert not tables & (CORE | CONTENT)
+        assert not tables & (CORE | CONTENT | WEEK3)
         assert not {"vector", "pg_trgm"} & _extensions()
     finally:
         command.upgrade(cfg, "head")
     tables = set(inspect(engine).get_table_names())
-    assert CORE | CONTENT <= tables
+    assert CORE | CONTENT | WEEK3 <= tables
     assert {"vector", "pg_trgm"} <= _extensions()
 
 

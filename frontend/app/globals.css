@@ -22,3 +22,60 @@ body {
     );
   }
 }
+
+@layer components {
+  /* Tints derived from existing tokens (no new palette). */
+  .bg-danger-tint {
+    background-color: color-mix(in srgb, var(--danger) 12%, var(--bg-card));
+  }
+  .bg-accent-tint {
+    background-color: color-mix(in srgb, var(--accent) 14%, var(--bg-card));
+  }
+  .progress-track {
+    position: relative;
+    overflow: hidden;
+    height: 6px;
+    border-radius: var(--radius-pill);
+    background-color: color-mix(in srgb, var(--accent) 22%, var(--bg-card));
+  }
+  .progress-track::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 40%;
+    border-radius: inherit;
+    background-color: var(--accent);
+  }
+  .typing-dot {
+    display: inline-block;
+    height: 6px;
+    width: 6px;
+    border-radius: var(--radius-pill);
+    background-color: currentColor;
+    opacity: 0.6;
+  }
+}
+
+/* Motion is opt-in: everything is static under prefers-reduced-motion. */
+@keyframes warden-progress {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
+}
+@keyframes warden-typing {
+  0%, 80%, 100% { transform: translateY(0); opacity: 0.4; }
+  40% { transform: translateY(-3px); opacity: 1; }
+}
+@keyframes warden-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes warden-pulse {
+  50% { opacity: 0.55; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .progress-track::after { animation: warden-progress 1.4s ease-in-out infinite; }
+  .typing-dot { animation: warden-typing 1s ease-in-out infinite; }
+  .typing-dot:nth-child(2) { animation-delay: 0.15s; }
+  .typing-dot:nth-child(3) { animation-delay: 0.3s; }
+  .spinner { animation: warden-spin 0.8s linear infinite; }
+  .skeleton { animation: warden-pulse 1.6s ease-in-out infinite; }
+}

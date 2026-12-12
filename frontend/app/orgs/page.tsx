@@ -120,6 +120,13 @@ export default function OrgsPage() {
                         >
                           Repositories
                         </ButtonLink>
+                        <ButtonLink
+                          href={`/orgs/${org.id}/chat`}
+                          aria-label={`Chat in ${org.name}`}
+                          className="!px-lg !py-xs text-sm"
+                        >
+                          Chat
+                        </ButtonLink>
                         {org.role === "owner" && (
                           <ButtonLink
                             href={`${API}/orgs/${org.id}/github/install`}

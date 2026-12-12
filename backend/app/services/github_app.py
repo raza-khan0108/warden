@@ -130,6 +130,7 @@ class GitHubClient(Protocol):
     def list_pulls(self, full_name: str, since: str | None = None) -> list[dict]: ...
     def list_issue_comments(self, full_name: str, number: int) -> list[dict]: ...
     def get_pr_diff(self, full_name: str, number: int) -> str: ...
+    def get_blame(self, full_name: str, sha: str, path: str) -> list[dict]: ...
 
 
 # installation_id -> (token, expires_at_epoch). In-process cache.
@@ -265,6 +266,59 @@ class HttpGitHubClient:
                 c, f"/repos/{full_name}/pulls/{number}", accept="application/vnd.github.diff"
             ).text
 
+    def get_blame(self, full_name: str, sha: str, path: str) -> list[dict]:
+        """Read-only GraphQL query (POST /graphql carries a query, never a mutation).
+
+        Returns normalized ranges: start_line, end_line, author, login, date, commit_sha,
+        message_summary."""
+        gql_path = "/graphql"
+        owner, _, name = full_name.partition("/")
+        body = {
+            "query": _BLAME_QUERY,
+            "variables": {"owner": owner, "name": name, "oid": sha, "path": path},
+        }
+        try:
+            with self._client() as c:
+                resp = c.post(gql_path, json=body, headers=_headers(self._installation_token()))
+        except httpx.HTTPError as e:
+            raise GitHubError("POST", gql_path, None, type(e).__name__) from None
+        _raise_for_status(resp, "POST", gql_path)
+        try:
+            data = resp.json()
+        except ValueError:
+            raise GitHubError("POST", gql_path, resp.status_code, "invalid JSON") from None
+        if not isinstance(data, dict) or data.get("errors"):
+            raise GitHubError("POST", gql_path, resp.status_code, "GraphQL error")
+        try:
+            obj = data["data"]["repository"]["object"]
+            ranges = obj["blame"]["ranges"]
+        except (KeyError, TypeError):
+            raise GitHubError("POST", gql_path, 404, "Not Found") from None
+        out = []
+        for r in ranges:
+            commit = r.get("commit") or {}
+            author = commit.get("author") or {}
+            out.append(
+                {
+                    "start_line": int(r["startingLine"]),
+                    "end_line": int(r["endingLine"]),
+                    "author": author.get("name"),
+                    "login": (author.get("user") or {}).get("login"),
+                    "date": author.get("date"),
+                    "commit_sha": commit.get("oid"),
+                    "message_summary": commit.get("messageHeadline"),
+                }
+            )
+        return out
+
+
+_BLAME_QUERY = (
+    "query($owner:String!,$name:String!,$oid:GitObjectID!,$path:String!){"
+    "repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{"
+    "blame(path:$path){ranges{startingLine endingLine commit{oid messageHeadline "
+    "author{name date user{login}}}}}}}}}"
+)
+
 
 # ------------------------------------------------------------------- fake client
 
@@ -278,7 +332,8 @@ def set_fake_github_data(data: dict[str, Any] | None) -> None:
       repos: [repo dict]; branches: {full_name: {branch: sha}};
       tarballs: {"full_name@sha": bytes}; compare: {"full_name": {"base...head": [file dicts]}};
       issues / pulls: {full_name: [dict]}; comments: {"full_name#n": [dict]};
-      diffs: {"full_name#n": str}
+      diffs: {"full_name#n": str};
+      blame: {"full_name@sha:path": [normalized range dict]} (see get_blame)
     """
     _fake_data.clear()
     _fake_data.update(data or {})
@@ -343,6 +398,14 @@ class FakeGitHubClient:
 
     def get_pr_diff(self, full_name: str, number: int) -> str:
         return self.data.get("diffs", {}).get(f"{full_name}#{number}", "")
+
+    def get_blame(self, full_name: str, sha: str, path: str) -> list[dict]:
+        key = f"{full_name}@{sha}:{path}"
+        self.blame_calls = getattr(self, "blame_calls", 0) + 1
+        try:
+            return [dict(r) for r in self.data["blame"][key]]
+        except KeyError:
+            raise GitHubError("POST", "/graphql", 404, "Not Found") from None
 
 
 def get_github_client(installation_id: int) -> GitHubClient:

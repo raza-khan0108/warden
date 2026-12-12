@@ -60,7 +60,7 @@ services:
       - fastembed_cache:/models
     environment:
       FASTEMBED_CACHE_PATH: /models
-    command: celery -A app.workers.celery_app worker --loglevel=info
+    command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=1
 
   frontend:
     build: ./frontend

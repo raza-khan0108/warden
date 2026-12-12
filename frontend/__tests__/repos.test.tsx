@@ -83,12 +83,11 @@ describe("ReposPage", () => {
     );
     page();
     expect(await screen.findByText("acme/api")).toBeTruthy();
-    expect(screen.getByText("abcdef1")).toBeTruthy();
-    expect(screen.getAllByText(/12 docs/).length).toBe(2);
-    expect(screen.getAllByText(/34 chunks/).length).toBe(2);
+    expect(screen.getByText("12 docs · 34 chunks · indexed abcdef1")).toBeTruthy();
+    expect(screen.getByText("12 docs · 34 chunks")).toBeTruthy(); // no sha yet, no "indexed"
     expect(document.querySelector('[data-variant="active"]')).not.toBeNull();
     expect(document.querySelector('[data-variant="failed"]')).not.toBeNull();
-    expect(screen.getByText("clone exploded").className).toContain("text-danger");
+    expect(screen.getByText(/clone exploded/).className).toContain("text-danger");
     expect(screen.getByRole("link", { name: /organizations/i }).getAttribute("href")).toBe("/orgs");
   });
 
@@ -169,9 +168,82 @@ describe("ReposPage", () => {
     );
     page();
     const row = await screen.findByTestId("job-row");
-    expect(within(row).getByText("acme/api")).toBeTruthy();
+    expect(within(row).getByText("Full index")).toBeTruthy();
+    expect(within(row).queryByText("api")).toBeNull(); // single repo: no repo name
     expect(within(row).getByText("boom").className).toContain("text-danger");
+    expect(within(row).getByText("retried 2×")).toBeTruthy();
+    expect(within(row).getByText("took 59 s")).toBeTruthy();
     expect(row.querySelector('[data-variant="failed"]')).not.toBeNull();
+  });
+
+  test("jobs: repo name only with several repos, attempts hidden at 1, exact time in title", async () => {
+    setup(base("owner", [repo(), repo({ id: "r2", full_name: "acme/web" })], [jobOut()]));
+    page();
+    const row = await screen.findByTestId("job-row");
+    expect(within(row).getByText("api")).toBeTruthy();
+    expect(within(row).queryByText(/retried/)).toBeNull();
+    expect(row.querySelector("time")?.getAttribute("title")).toBeTruthy();
+    expect(within(row).getByText("Full index").getAttribute("title")).toMatch(/every file/);
+  });
+
+  test("jobs: show 5 by default with Show all / Show fewer toggle", async () => {
+    const jobs = Array.from({ length: 8 }, (_, i) => jobOut({ id: `j${i}` }));
+    setup(base("owner", [repo()], jobs));
+    page();
+    await screen.findAllByTestId("job-row");
+    expect(screen.getAllByTestId("job-row")).toHaveLength(5);
+    fireEvent.click(screen.getByRole("button", { name: "Show all 8" }));
+    expect(screen.getAllByTestId("job-row")).toHaveLength(8);
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+    expect(screen.getAllByTestId("job-row")).toHaveLength(5);
+  });
+
+  test("jobs: failed row Retry calls re-index; members get no Retry", async () => {
+    const f = setup({
+      ...base("owner", [repo()], [jobOut({ status: "failed", error: "boom" })]),
+      [`POST ${B}/repos/r1/ingest`]: r(202, { job: job({ status: "queued" }) }),
+    });
+    page();
+    fireEvent.click(await screen.findByRole("button", { name: /^Retry Full index/ }));
+    await waitFor(() =>
+      expect(f).toHaveBeenCalledWith(`${B}/repos/r1/ingest`, expect.objectContaining({ method: "POST" })),
+    );
+    cleanup();
+    setup(base("member", [repo()], [jobOut({ status: "failed", error: "boom" })]));
+    page();
+    await screen.findByText("boom");
+    await new Promise((x) => setTimeout(x, 20));
+    expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+  });
+
+  test("repo card: chat deep link, diagram link when ready, disabled with hint otherwise", async () => {
+    setup(base("owner", [repo(), repo({ id: "r2", full_name: "acme/web", index_status: "pending", last_indexed_sha: null, document_count: 0, chunk_count: 0, last_job: null })]));
+    page();
+    await screen.findByText("Not indexed yet");
+    expect(screen.getByRole("link", { name: "Chat about acme/api" }).getAttribute("href")).toBe("/orgs/o1/chat?repo=r1");
+    expect(screen.getByRole("link", { name: "Diagram for acme/api" }).getAttribute("href")).toBe("/orgs/o1/repos/r1/diagram");
+    const d = screen.getByRole("button", { name: /Diagram for acme\/web/ }) as HTMLButtonElement;
+    expect(d.disabled).toBe(true);
+    expect(d.getAttribute("title")).toMatch(/once indexing/);
+  });
+
+  test("repo card: indexing shows busy progress and disables Re-index", async () => {
+    setup(base("owner", [repo({ index_status: "indexing" })], [jobOut({ status: "running" })]));
+    page();
+    await screen.findByRole("progressbar", { name: "Indexing acme/api" });
+    const b = screen.getByRole("button", { name: "Re-index acme/api" }) as HTMLButtonElement;
+    expect(b.disabled).toBe(true);
+    expect(b.getAttribute("aria-busy")).toBe("true");
+  });
+
+  test("header: Connect repo is primary, Chat is ghost; lone repo offers a connect-another tile", async () => {
+    setup(base("owner", [repo()]));
+    page();
+    await screen.findByText("12 docs · 34 chunks · indexed abcdef1");
+    const chat = screen.getAllByRole("link", { name: "Chat" })[0];
+    expect(chat.className).toContain("border-2");
+    expect(screen.getAllByRole("button", { name: /connect repo/i })[0].className).toContain("bg-accent");
+    expect(screen.getByRole("button", { name: /Connect another repo/ })).toBeTruthy();
   });
 
   test("re-index POSTs and 409 shows already running", async () => {

@@ -1,0 +1,87 @@
+import { API } from "./api";
+
+export type FileOut = {
+  path: string;
+  sha: string;
+  content: string;
+  language: string | null;
+  line_count: number;
+  stale: boolean;
+  repo: string;
+};
+
+export type BlameRange = {
+  start_line: number;
+  end_line: number;
+  author: string;
+  login: string | null;
+  date: string;
+  commit_sha: string;
+  message_summary: string;
+};
+
+export type BlameOut = { path: string; sha: string; ranges: BlameRange[]; cached: boolean };
+
+export type DiagramOut = {
+  mermaid: string;
+  nodes: number;
+  edges: number;
+  truncated: boolean;
+  sha: string;
+  run_id: string;
+  message?: string | null;
+};
+
+export type ViewerErrorKind = "signed_out" | "not_found" | "conflict" | "upstream" | "other";
+
+export class ViewerError extends Error {
+  constructor(
+    public kind: ViewerErrorKind,
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ViewerError";
+  }
+}
+
+function kindFor(status: number): ViewerErrorKind {
+  if (status === 401 || status === 403) return "signed_out";
+  if (status === 404) return "not_found";
+  if (status === 409) return "conflict";
+  if (status === 502) return "upstream";
+  return "other";
+}
+
+async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(url, { credentials: "include", signal });
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
+    throw new ViewerError("other", 0, "Could not reach the server.");
+  }
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const j = await res.json();
+      if (typeof j?.detail === "string") detail = j.detail;
+    } catch {
+      /* ignore */
+    }
+    throw new ViewerError(kindFor(res.status), res.status, detail);
+  }
+  return (await res.json()) as T;
+}
+
+const q = (path: string, sha: string) =>
+  `path=${encodeURIComponent(path)}&sha=${encodeURIComponent(sha)}`;
+
+export const fetchFile = (orgId: string, repoId: string, path: string, sha: string, signal?: AbortSignal) =>
+  getJson<FileOut>(`${API}/orgs/${orgId}/repos/${repoId}/file?${q(path, sha)}`, signal);
+
+export const fetchBlame = (orgId: string, repoId: string, path: string, sha: string, signal?: AbortSignal) =>
+  getJson<BlameOut>(`${API}/orgs/${orgId}/repos/${repoId}/blame?${q(path, sha)}`, signal);
+
+export const fetchDiagram = (orgId: string, repoId: string, signal?: AbortSignal) =>
+  getJson<DiagramOut>(`${API}/orgs/${orgId}/repos/${repoId}/diagram`, signal);

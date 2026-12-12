@@ -13,10 +13,12 @@ const FOCUSABLE =
 export function Dialog({
   onClose,
   labelledBy,
+  wide = false,
   children,
 }: {
   onClose: () => void;
   labelledBy: string;
+  wide?: boolean;
   children: ReactNode;
 }) {
   const card = useRef<HTMLDivElement>(null);
@@ -83,7 +85,8 @@ export function Dialog({
         aria-modal="true"
         aria-labelledby={labelledBy}
         className={
-          "relative max-h-[92vh] w-full overflow-y-auto rounded-t-panel bg-bg-card p-xl text-ink transition-all duration-200 motion-reduce:transition-none md:max-w-lg md:rounded-panel " +
+          "relative max-h-[92vh] w-full overflow-y-auto rounded-t-panel bg-bg-card p-xl text-ink transition-all duration-200 motion-reduce:transition-none md:rounded-panel " +
+          (wide ? "md:max-w-4xl " : "md:max-w-lg ") +
           (entered
             ? "translate-y-0 opacity-100"
             : "translate-y-full opacity-100 md:translate-y-2 md:opacity-0")

@@ -1,18 +1,31 @@
 export type Segment = { value: string; label: string };
 
+/** `tone="dark"` (default) for dark headers; `tone="light"` for use on the sage Panel. */
 export function SegmentedControl({
   options,
   value,
   onChange,
   label,
+  tone = "dark",
+  disabled = false,
 }: {
   options: Segment[];
   value: string;
   onChange: (value: string) => void;
   label?: string;
+  tone?: "dark" | "light";
+  disabled?: boolean;
 }) {
+  const light = tone === "light";
   return (
-    <div role="tablist" aria-label={label} className="inline-flex items-center gap-xs">
+    <div
+      role="tablist"
+      aria-label={label}
+      className={
+        "inline-flex max-w-full flex-wrap items-center gap-xs self-start " +
+        (light ? "rounded-pill bg-bg-cream p-xs" : "")
+      }
+    >
       {options.map((o) => {
         const active = o.value === value;
         return (
@@ -21,10 +34,13 @@ export function SegmentedControl({
             type="button"
             role="tab"
             aria-selected={active}
+            disabled={disabled}
             onClick={() => onChange(o.value)}
             className={
-              "rounded-pill px-md py-xs text-sm font-bold " +
-              (active ? "bg-accent text-light" : "bg-transparent text-light hover:text-accent")
+              "max-w-48 truncate rounded-pill px-md py-xs text-sm font-bold disabled:cursor-not-allowed disabled:opacity-60 " +
+              (active
+                ? "bg-accent text-light"
+                : "bg-transparent hover:text-accent " + (light ? "text-ink" : "text-light"))
             }
           >
             {o.label}
