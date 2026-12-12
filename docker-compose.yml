@@ -30,8 +30,16 @@ services:
         condition: service_started
     volumes:
       - ./backend:/app
+      # GitHub App private key, read-only. Override the host path with
+      # GITHUB_APP_KEY_HOST_PATH in your shell/.env; set
+      # GITHUB_APP_PRIVATE_KEY_PATH=/run/secrets/warden-app.pem in .env.
+      - ${GITHUB_APP_KEY_HOST_PATH:-C:/Users/Raza/.warden/warden-app.pem}:/run/secrets/warden-app.pem:ro
+      # fastembed model cache (persisted so the local embedding model downloads once).
+      - fastembed_cache:/models
     ports:
       - "8000:8000"
+    environment:
+      FASTEMBED_CACHE_PATH: /models
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
   worker:
@@ -44,6 +52,14 @@ services:
         condition: service_started
     volumes:
       - ./backend:/app
+      # GitHub App private key, read-only. Override the host path with
+      # GITHUB_APP_KEY_HOST_PATH in your shell/.env; set
+      # GITHUB_APP_PRIVATE_KEY_PATH=/run/secrets/warden-app.pem in .env.
+      - ${GITHUB_APP_KEY_HOST_PATH:-C:/Users/Raza/.warden/warden-app.pem}:/run/secrets/warden-app.pem:ro
+      # fastembed model cache (persisted so the local embedding model downloads once).
+      - fastembed_cache:/models
+    environment:
+      FASTEMBED_CACHE_PATH: /models
     command: celery -A app.workers.celery_app worker --loglevel=info
 
   frontend:
@@ -62,3 +78,4 @@ services:
 
 volumes:
   pgdata:
+  fastembed_cache:

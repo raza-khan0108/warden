@@ -114,6 +114,12 @@ export default function OrgsPage() {
                     trailing={
                       <>
                         <Pill variant={org.role}>{org.role}</Pill>
+                        <ButtonLink
+                          href={`/orgs/${org.id}/repos`}
+                          className="!px-lg !py-xs text-sm"
+                        >
+                          Repositories
+                        </ButtonLink>
                         {org.role === "owner" && (
                           <ButtonLink
                             href={`${API}/orgs/${org.id}/github/install`}

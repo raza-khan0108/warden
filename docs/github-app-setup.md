@@ -40,10 +40,10 @@ After editing `.env`, recreate the containers: `docker compose up -d --force-rec
 ## 3. Webhook delivery to localhost
 GitHub cannot reach `localhost`. Forward a smee.io channel:
 ```
-npx smee-client --url https://smee.io/<your-channel> --target http://localhost:8000/github/webhook
+npx smee-client --url https://smee.io/<your-channel> --target http://localhost:8000/webhooks/github
 ```
 Leave it running while testing. The channel URL is semi-public: the HMAC check is
-what keeps forged events out, so keep the webhook secret private.
+what keeps forged events out, so keep the webhook secret private. (`/github/webhook` is kept as an alias of `/webhooks/github`.)
 
 ## 4. Verify (done once on 2026-12-12; all passed)
 1. `make dev`, open `http://localhost:3000`, sign in with GitHub, land on `/orgs`.

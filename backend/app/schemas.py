@@ -1,5 +1,7 @@
 """Pydantic request/response schemas for the Warden HTTP API."""
 import uuid
+from datetime import datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -48,3 +50,77 @@ class MemberRoleUpdate(BaseModel):
 
 class WebhookAck(BaseModel):
     status: str = Field(description="handled | ignored")
+
+
+# ------------------------------------------------------------------ repositories
+
+class GithubRepoOut(BaseModel):
+    """A repository visible to the org's GitHub App installation."""
+
+    github_repo_id: int
+    full_name: str
+    default_branch: str
+    private: bool = False
+    connected: bool = Field(description="True if already connected in this org")
+
+
+class RepoConnect(BaseModel):
+    github_repo_id: int = Field(description="GitHub's numeric repo id")
+    full_name: str = Field(min_length=3, max_length=200, description="owner/name")
+    default_branch: str = Field(min_length=1, max_length=255)
+
+
+class JobSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    kind: str
+    status: str = Field(description="queued | running | completed | failed")
+    error: str | None = None
+    attempts: int
+    created_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+class JobOut(JobSummary):
+    repository_id: uuid.UUID
+    repo_full_name: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class RepoOut(BaseModel):
+    id: uuid.UUID
+    github_repo_id: int
+    full_name: str
+    default_branch: str
+    index_status: str = Field(description="pending | indexing | ready | failed")
+    last_indexed_sha: str | None = None
+    document_count: int
+    chunk_count: int
+    last_job: JobSummary | None = None
+    created_at: datetime
+
+
+class RepoConnectOut(BaseModel):
+    repo: RepoOut
+    job: JobSummary
+
+
+class IngestRequest(BaseModel):
+    kind: Literal["full", "issues"] = Field(default="full", description="full | issues")
+
+
+class IngestOut(BaseModel):
+    job: JobSummary
+
+
+class ChunkOut(BaseModel):
+    id: uuid.UUID
+    path: str
+    source_type: str
+    symbol: str | None = None
+    start_line: int
+    end_line: int
+    embedding_model: str | None = None
+    preview: str = Field(description="First 300 characters of the chunk text")

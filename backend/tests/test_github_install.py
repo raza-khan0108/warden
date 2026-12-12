@@ -55,7 +55,7 @@ def test_webhook_unset_secret_401(client, settings, monkeypatch):
 
 
 def test_webhook_other_event_ignored(client):
-    r = _post_hook(client, {"zen": "x"}, event="push")
+    r = _post_hook(client, {"zen": "x"}, event="star")
     assert r.status_code == 200 and r.json() == {"status": "ignored"}
 
 

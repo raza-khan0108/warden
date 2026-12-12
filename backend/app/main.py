@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import auth, github, orgs
+from app.api import auth, export, github, orgs, repos, webhooks
 from app.config import get_settings
 
 app = FastAPI(title="Warden API")
@@ -19,6 +19,9 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(orgs.router)
 app.include_router(github.router)
+app.include_router(repos.router)
+app.include_router(export.router)
+app.include_router(webhooks.router)
 
 
 @app.get("/health")

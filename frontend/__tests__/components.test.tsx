@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 describe("Pill", () => {
-  const variants: PillVariant[] = ["pending", "active", "owner", "member"];
+  const variants: PillVariant[] = ["pending", "active", "owner", "member", "failed"];
   test.each(variants)("renders %s label and data-variant", (v) => {
     render(<Pill variant={v}>{`label-${v}`}</Pill>);
     const el = screen.getByText(`label-${v}`);

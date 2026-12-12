@@ -13,3 +13,13 @@ voyageai
 pydantic-settings
 itsdangerous
 httpx
+pyjwt[crypto]
+tree-sitter
+tree-sitter-python
+tree-sitter-javascript
+tree-sitter-typescript
+tree-sitter-go
+tree-sitter-java
+tree-sitter-rust
+tree-sitter-ruby
+fastembed

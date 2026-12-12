@@ -73,8 +73,10 @@ def test_exchange_code_user_endpoint_error_propagates(mock_github):
         HttpGitHubOAuthClient("cid", "csecret").exchange_code("abc")
 
 
-def test_app_client_is_not_implemented_yet():
-    from app.services.github_app import HttpGitHubAppClient
+def test_app_client_requires_private_key(monkeypatch):
+    from app.config import get_settings
+    from app.services.github_app import GitHubError, HttpGitHubAppClient
 
-    with pytest.raises(NotImplementedError):
+    monkeypatch.setattr(get_settings(), "github_app_private_key_path", "")
+    with pytest.raises(GitHubError):
         HttpGitHubAppClient().get_installation(1)

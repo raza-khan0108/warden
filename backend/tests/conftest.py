@@ -27,7 +27,10 @@ from app.models import Membership, Organization, Role, User  # noqa: E402
 from app.services.sessions import COOKIE_NAME, create_session_token  # noqa: E402
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
-TABLES = "integrations, memberships, organizations, users"
+TABLES = (
+    "ingestion_jobs, chunks, documents, repositories, "
+    "integrations, memberships, organizations, users"
+)
 
 
 def alembic_config() -> Config:
@@ -131,3 +134,49 @@ def add_member(db):
         return m
 
     return _add
+
+
+@pytest.fixture(autouse=True)
+def _reset_fake_github():
+    from app.services.github_app import set_fake_github_data
+
+    set_fake_github_data(None)
+    yield
+    set_fake_github_data(None)
+
+
+@pytest.fixture
+def make_repo(db):
+    """Create (org-scoped) Repository + github Integration. Returns the Repository."""
+    from app.models import Integration, Repository
+
+    counter = iter(range(1, 100000))
+
+    def _make(org: Organization, full_name: str = "acme/app", default_branch: str = "main"):
+        n = next(counter)
+        if not db.scalar(
+            __import__("sqlalchemy").select(Integration.id).where(Integration.org_id == org.id)
+        ):
+            db.add(
+                Integration(org_id=org.id, type="github", installation_id=9000 + n * 7 + 1)
+            )
+        repo = Repository(
+            org_id=org.id, github_repo_id=n, full_name=full_name, default_branch=default_branch
+        )
+        db.add(repo)
+        db.commit()
+        return repo
+
+    return _make
+
+
+@pytest.fixture
+def delays(monkeypatch):
+    """Capture Celery `.delay` calls (no broker needed): list of (job_id, org_id)."""
+    from app.workers import tasks
+
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        tasks.run_ingestion_job, "delay", lambda job_id, org_id: calls.append((job_id, org_id))
+    )
+    return calls

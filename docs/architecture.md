@@ -37,11 +37,11 @@ Tracing: Langfuse / OpenTelemetry
 
 **Content**
 - `repositories(org_id, last_indexed_sha, index_status)`
-- `documents(org_id, repository_id, source_type, path, url, commit_sha, content_hash, version)`
-- `chunks(document_id, text, symbol, start_line, end_line, embedding, tsv, embedding_model, metadata)`
+- `documents(org_id, repository_id, source_type, path, url, commit_sha, content_hash, version, content)`
+- `chunks(org_id, document_id, text, symbol, start_line, end_line, embedding, tsv, embedding_model, metadata)`
 
 **Jobs**
-- `ingestion_jobs(repository_id, kind, status, attempts, error)`
+- `ingestion_jobs(org_id, repository_id, kind, status, attempts, error)`
 
 **Chat**
 - `conversations(org_id, user_id)`

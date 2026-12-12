@@ -1,17 +1,15 @@
 """GitHub App install flow and webhook (stubbed: no GitHub network calls)."""
-import hashlib
-import hmac
-import json
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import RedirectResponse
 from itsdangerous import BadSignature, URLSafeTimedSerializer
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import OrgContext, current_user, require_owner
+from app.api.webhooks import github_webhook
 from app.config import get_settings
 from app.db import get_db
 from app.models import Integration, User
@@ -80,34 +78,8 @@ def install_callback(
     return RedirectResponse(get_settings().frontend_url + "/orgs", status_code=302)
 
 
-@router.post("/github/webhook", response_model=WebhookAck, summary="GitHub App webhook")
-async def webhook(request: Request, db: Session = Depends(get_db)) -> WebhookAck:
-    """Verifies `X-Hub-Signature-256` (HMAC-SHA256, constant-time). 401 if the secret is
-    unset or the signature is bad. Handles `installation` `deleted`; all else is ignored."""
-    secret = get_settings().github_webhook_secret
-    if not secret:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Webhook secret not configured")
-    body = await request.body()
-    sig = request.headers.get("X-Hub-Signature-256", "")
-    expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(sig, expected):
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid signature")
-
-    if request.headers.get("X-GitHub-Event") != "installation":
-        return WebhookAck(status="ignored")
-    try:
-        payload = json.loads(body)
-        action = payload.get("action")
-        inst_id = int(payload["installation"]["id"])
-    except (ValueError, KeyError, TypeError, AttributeError):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Malformed payload") from None
-
-    if action == "deleted":
-        # installation_id is globally unique; the HMAC-verified event identifies it.
-        db.execute(delete(Integration).where(Integration.installation_id == inst_id))
-        db.commit()
-        return WebhookAck(status="handled")
-    if action == "created":
-        # Binding to an org happens in the install callback (needs the signed state).
-        return WebhookAck(status="handled")
-    return WebhookAck(status="ignored")
+# Alias kept for the existing smee/GitHub App webhook URL; same handler as /webhooks/github.
+router.add_api_route(
+    "/github/webhook", github_webhook, methods=["POST"], response_model=WebhookAck,
+    summary="GitHub App webhook (alias of /webhooks/github)",
+)
