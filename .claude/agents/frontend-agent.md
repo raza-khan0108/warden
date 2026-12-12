@@ -26,6 +26,16 @@ Rules:
   Headings: bold, tight-tracked.
   - Any screen showing approval status, reviewer, or PR severity must
   use the existing chip/pill components, not ad hoc badges.
+- Shared components in `frontend/components/`: `DarkHeader`,
+  `SegmentedControl`, `Pill` (pending | active | owner | member), `AvatarChip`,
+  `ListRow`, `EmptyRow` (hatched "no items" state), `Panel` (sage sheet),
+  `Button`/`ButtonLink`, `TextField`, `Dialog` (bottom sheet on phones /
+  centered card on md+, `bg-overlay` backdrop, rounded-field inputs),
+  `CreateOrgDialog`. Shell is full-bleed: `DarkHeader` + `Panel` span the
+  viewport with a centered `max-w-5xl` inner container. Use `Pill` and `AvatarChip` for status,
+  role, and reviewer display; never ad hoc badges.
+- Source of truth for look: `docs/ui-reference/warden_design.jpg`. The orange
+  backdrop in it is not an app colour.
 - Citations in chat/review UI must be clickable and open the
   code/blame/raw view for that file — don't render them as plain text.
 - If a screen needs a design decision the tokens don't cover, stop and

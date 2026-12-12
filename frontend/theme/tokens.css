@@ -1,35 +1,52 @@
 /* Warden Cream — design tokens
-   Extracted from the mobile-app design reference.
+   Source of truth: docs/ui-reference/warden_design.jpg (sampled by
+   block-averaging; the reference's orange page backdrop is NOT an app colour).
    frontend-agent: pull from these variables, don't hardcode hex values
    in components. */
 
 :root {
   /* Surfaces */
-  --bg-cream: #EEEADD;
-  --bg-dark: #1C1B18;
-  --border-soft: #D8D3C2;
+  --bg-cream: #DADBBB;        /* light page surface */
+  --bg-card: #FFFFE5;         /* pale card on sage */
+  --bg-panel: #B2B49E;        /* sage content panel / sheet */
+  --bg-panel-light: #B6B79D;  /* optional lighter sage */
+  --bg-hatch: #E9ECCF;        /* empty-row base */
+  --bg-hatch-stripe: #DCDDBD; /* empty-row diagonal stripe */
+  --bg-dark: #26271F;
+  --overlay: rgba(38, 39, 31, 0.6); /* dim backdrop behind dialogs (--bg-dark @ 60%) */
+  --border-soft: #C4C5A8;     /* derived from --bg-panel */
 
   /* Accent */
-  --accent: #E8622E;
-  --accent-hover: #D4551F;
+  --accent: #E86A30;
+  --accent-hover: #D45E28;    /* derived, ~8% darker */
 
   /* Text */
   --text-dark: #1A1A17;
   --text-light: #F5F2E6;
+  --text-muted: #5A5B52;      /* derived; on dark use --text-muted-dark */
+  --text-muted-dark: #A8AA94; /* derived */
 
   /* Chips (reviewer/attendee avatars) */
-  --chip-blue: #A9C8E0;
-  --chip-green: #B7D9AE;
+  --chip-blue: #ADBFE2;
+  --chip-green: #ACE3AB;
 
   /* Status pills */
-  --status-pending-bg: #E5E2D5;
+  --status-pending-bg: #BFC0A1;
   --status-pending-text: #1A1A17;
-  --status-active-bg: #1A1A17;
+  --status-active-bg: #26271F;
   --status-active-text: #F5F2E6;
+
+  /* Feedback (NOT in the reference: our own addition, muted red) */
+  --danger: #B3321F;
 
   /* Shape */
   --radius-card: 22px;
+  --radius-panel: 32px;
+  --radius-field: 16px;       /* text inputs */
   --radius-pill: 999px;
+
+  /* Type */
+  --font-sans: var(--font-jakarta), "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
 
   /* Spacing scale */
   --space-xs: 8px;
@@ -42,5 +59,5 @@
 /* Tailwind usage: map these in tailwind.config.ts under theme.extend.colors
    as e.g. bg: { cream: "var(--bg-cream)", dark: "var(--bg-dark)" },
    accent: "var(--accent)", etc. Components should use classes like
-   bg-cream, bg-dark, text-light, rounded-card, rounded-pill — never
+   bg-bg-cream, bg-bg-dark, text-light, rounded-card, rounded-pill — never
    arbitrary hex values. */

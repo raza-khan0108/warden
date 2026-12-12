@@ -6,5 +6,19 @@
 body {
   background: var(--bg-cream);
   color: var(--text-dark);
-  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-sans);
+}
+
+@layer components {
+  /* Hatched empty-state row (reference: "No Meetings") */
+  .bg-hatched {
+    background-color: var(--bg-hatch);
+    background-image: repeating-linear-gradient(
+      -45deg,
+      var(--bg-hatch-stripe) 0,
+      var(--bg-hatch-stripe) 2px,
+      transparent 2px,
+      transparent 7px
+    );
+  }
 }

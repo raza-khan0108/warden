@@ -26,10 +26,42 @@ docs/
 ```
 
 ## Website theme — "Warden Cream"
-Two-tone: cream (`#EEEADD`) light surfaces, near-black (`#1C1B18`) dark
-surfaces, single orange accent (`#E8622E`) for CTAs/active states/badges.
-Heavy rounding (20-24px cards, full-pill buttons/tabs), no shadows, bold
-sans headings. Exact tokens: `frontend/theme/tokens.css`.
+Source of truth: `docs/ui-reference/warden_design.jpg`; exact tokens in
+`frontend/theme/tokens.css`. Palette: sage-cream (`#DADBBB`) light surfaces,
+sage panel (`#B2B49E`) content sheets, pale card (`#FFFFE5`), near-black
+(`#26271F`) dark surfaces, single orange accent (`#E86A30`) for
+CTAs/active states/badges. Hatched empty rows use `#E9ECCF` with a `#DCDDBD`
+stripe. Font: Plus Jakarta Sans (next/font, `--font-sans`). Heavy rounding
+(22px cards, 32px panels, full-pill buttons/tabs), no shadows, bold
+tight-tracked headings. `--danger` (`#B3321F`) is our own addition for errors,
+not in the reference. The orange page backdrop in the reference is
+presentation only, NOT an app colour.
+
+Shared components live in `frontend/components/`: `DarkHeader`,
+`SegmentedControl`, `Pill` (pending | active | owner | member), `AvatarChip`,
+`ListRow`, `EmptyRow`, `Panel`, `Button` / `ButtonLink`, `TextField`,
+`Dialog` (modal), `CreateOrgDialog`.
+
+Layout and form patterns:
+- Full-bleed shell: `DarkHeader` and `Panel` span the full viewport width
+  (no cream side margins); `Panel` has `rounded-t-panel` and fills the
+  remaining height. Both center their inner content in the same
+  `max-w-5xl px-lg` container so text lines up. Lists of cards use a
+  responsive grid (1 col, `md:2`, `xl:3`).
+- Dialog/sheet (`Dialog`): bottom sheet (`rounded-t-panel`) on phones,
+  centered card (`rounded-panel`, `max-w-lg`) on md+, `bg-bg-card` over a
+  `bg-overlay` dim layer. No shadows; focus trap, Escape/backdrop close,
+  scroll lock, focus return, transitions respect reduced motion.
+- Inputs are `rounded-field` (16px, `--radius-field`), `bg-bg-cream`,
+  `border-line`, accent focus border, visible label above. Pills are for
+  buttons/status only, not text fields.
+- Overlay token: `--overlay` (`bg-overlay`) = `--bg-dark` at 60%.
+- Success-step pattern: after a create action the dialog switches to a
+  success view (accent check circle, "<name> is ready", next-step text,
+  primary pill link, secondary "Do it later") and the new item is briefly
+  highlighted in the list (accent outline, ~2s).
+- Rule checklist: small chips, `bg-chip-green` when met, muted hatch when
+  not; errors in `text-danger`.
 
 Reuse patterns directly:
 - segmented control → view switcher (Code / Diagram / Chat)
@@ -38,6 +70,8 @@ Reuse patterns directly:
   (pending/approved) — matches the `approvals` table states 1:1
 - list row with left accent block → PR finding row, accent = severity
 - calendar grid cell style → commit/activity heatmap cell style
+- hatched empty row (`EmptyRow`) → "no items" empty state
+- sage panel (`Panel`) → content sheet under a dark header
 
 `frontend-agent` must apply these tokens to every new page. It should not
 invent its own palette or fall back to shadcn defaults when a token exists.

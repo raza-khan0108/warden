@@ -1,155 +1,139 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { API } from "../../lib/api";
-import { isValidSlug, slugify } from "../../lib/slug";
+import { DarkHeader } from "../../components/DarkHeader";
+import { Panel } from "../../components/Panel";
+import { ListRow } from "../../components/ListRow";
+import { EmptyRow } from "../../components/EmptyRow";
+import { Pill } from "../../components/Pill";
+import { Button, ButtonLink } from "../../components/Button";
+import { CreateOrgDialog, type CreatedOrg } from "../../components/CreateOrgDialog";
 
-type Org = { id: string | number; name: string; role: "owner" | "member" };
+type Org = CreatedOrg;
 
 export default function OrgsPage() {
   const [orgs, setOrgs] = useState<Org[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [signedOut, setSignedOut] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [highlightId, setHighlightId] = useState<Org["id"] | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => {
     fetch(`${API}/orgs`, { credentials: "include" })
       .then((r) => {
+        if (r.status === 401) {
+          setSignedOut(true);
+          return null;
+        }
         if (!r.ok) throw new Error(`Request failed (${r.status})`);
         return r.json();
       })
-      .then(setOrgs)
+      .then((d) => {
+        if (d) setOrgs(d);
+      })
       .catch((e: Error) => setError(e.message));
+    return () => clearTimeout(timer.current);
   }, []);
 
-  const [name, setName] = useState("");
-  const [slug, setSlug] = useState("");
-  const [slugTouched, setSlugTouched] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [formError, setFormError] = useState<"slug-taken" | "unauth" | string | null>(null);
-
-  function onNameChange(v: string) {
-    setName(v);
-    if (!slugTouched) setSlug(slugify(v));
+  function onCreated(org: Org) {
+    setOrgs((prev) => [...(prev ?? []), org]);
+    setHighlightId(org.id);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setHighlightId(null), 2000);
   }
 
-  async function onSubmit(e: FormEvent) {
-    e.preventDefault();
-    setFormError(null);
-    if (!name.trim()) return setFormError("Name is required.");
-    if (!isValidSlug(slug))
-      return setFormError("Slug may only use lowercase letters, numbers and single dashes.");
-    setSubmitting(true);
-    try {
-      const r = await fetch(`${API}/orgs`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim(), slug }),
-      });
-      if (r.status === 201) {
-        const org: Org = await r.json();
-        setOrgs((prev) => [...(prev ?? []), org]);
-        setName("");
-        setSlug("");
-        setSlugTouched(false);
-      } else if (r.status === 409) setFormError("slug-taken");
-      else if (r.status === 401) setFormError("unauth");
-      else if (r.status === 422) setFormError("Please check the name and slug and try again.");
-      else setFormError(`Something went wrong (${r.status}).`);
-    } catch {
-      setFormError("Could not reach the server.");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  const inputCls =
-    "rounded-pill border border-line bg-bg-cream px-md py-xs text-ink focus:outline-none focus:border-accent";
+  const canCreate = !signedOut && orgs !== null;
 
   return (
-    <main className="mx-auto max-w-2xl p-xl">
-      <h1 className="text-3xl font-bold tracking-tight">Your organizations</h1>
-      {error && <p className="mt-md">Could not load organizations: {error}</p>}
-      {!orgs && !error && <p className="mt-md">Loading...</p>}
-      <ul className="mt-lg flex flex-col gap-md">
-        {orgs?.map((org) => (
-          <li
-            key={org.id}
-            className="flex items-center justify-between gap-md rounded-card border border-line bg-bg-cream p-lg"
-          >
-            <div className="flex items-center gap-sm">
-              <span className="text-lg font-bold tracking-tight">{org.name}</span>
-              <span
-                className={
-                  "rounded-pill px-sm py-xs text-sm font-bold " +
-                  (org.role === "owner"
-                    ? "bg-status-active text-status-active-text"
-                    : "bg-status-pending text-status-pending-text")
-                }
-              >
-                {org.role}
-              </span>
+    <main className="flex min-h-screen w-full flex-col bg-bg-dark">
+      <DarkHeader
+        title="Your organizations"
+        subtitle="Pick an organization or create a new one."
+        badge={orgs ? orgs.length : undefined}
+        action={
+          canCreate && (
+            <div className="hidden md:block">
+              <Button type="button" onClick={() => setDialogOpen(true)}>
+                <span aria-hidden className="mr-xs text-lg leading-none">
+                  +
+                </span>
+                New organization
+              </Button>
             </div>
-            {org.role === "owner" && (
-              <a
-                href={`${API}/orgs/${org.id}/github/install`}
-                className="rounded-pill bg-accent px-lg py-xs font-bold text-light hover:bg-accent-hover"
-              >
-                Install GitHub App
-              </a>
-            )}
-          </li>
-        ))}
-      </ul>
-      <form
-        onSubmit={onSubmit}
-        className="mt-xl flex flex-col gap-md rounded-card border border-line bg-bg-cream p-lg"
-      >
-        <h2 className="text-lg font-bold tracking-tight">Create organization</h2>
-        <label className="flex flex-col gap-xs text-sm font-bold">
-          Name
-          <input
-            className={inputCls}
-            value={name}
-            onChange={(e) => onNameChange(e.target.value)}
-            required
-          />
-        </label>
-        <label className="flex flex-col gap-xs text-sm font-bold">
-          Slug
-          <input
-            className={inputCls}
-            value={slug}
-            onChange={(e) => {
-              setSlugTouched(true);
-              setSlug(e.target.value);
-            }}
-            required
-          />
-        </label>
-        {formError && (
-          <p role="alert" className="text-sm font-bold">
-            {formError === "slug-taken" ? (
-              "That slug is taken"
-            ) : formError === "unauth" ? (
-              <>
-                You are not signed in.{" "}
-                <a href={`${API}/auth/github/login`} className="underline">
-                  Sign in
-                </a>
-              </>
-            ) : (
-              formError
-            )}
-          </p>
+          )
+        }
+      />
+      <Panel>
+        {signedOut && (
+          <div className="flex flex-col items-start gap-md">
+            <p>Sign in to see your organizations.</p>
+            <ButtonLink href={`${API}/auth/github/login`}>Sign in with GitHub</ButtonLink>
+          </div>
         )}
-        <button
-          type="submit"
-          disabled={submitting}
-          className="self-start rounded-pill bg-accent px-lg py-xs font-bold text-light hover:bg-accent-hover disabled:opacity-60"
-        >
-          {submitting ? "Creating..." : "Create organization"}
-        </button>
-      </form>
+        {error && <p className="text-danger">Could not load organizations: {error}</p>}
+        {!orgs && !error && !signedOut && <p>Loading...</p>}
+
+        {canCreate && orgs.length > 0 && (
+          <div className="md:hidden">
+            <Button type="button" onClick={() => setDialogOpen(true)} className="w-full">
+              <span aria-hidden className="mr-xs text-lg leading-none">
+                +
+              </span>
+              New organization
+            </Button>
+          </div>
+        )}
+
+        {orgs && orgs.length === 0 && (
+          <div className="flex flex-col items-center gap-md py-xl text-center">
+            <EmptyRow label="No organizations yet" />
+            <p className="max-w-sm text-sm text-muted">
+              An organization groups your repositories, members and approvals. Create one to get started.
+            </p>
+            <Button type="button" onClick={() => setDialogOpen(true)}>
+              Create your first organization
+            </Button>
+          </div>
+        )}
+
+        {orgs && orgs.length > 0 && (
+          <>
+            <div className="flex items-baseline gap-sm">
+              <h2 className="text-xl font-bold tracking-tight">Organizations</h2>
+              <span className="text-sm font-bold text-muted">{orgs.length}</span>
+            </div>
+            <ul className="grid grid-cols-1 gap-md md:grid-cols-2 xl:grid-cols-3">
+              {orgs.map((org) => (
+                <li key={org.id}>
+                  <ListRow
+                    title={org.name}
+                    accent={org.name.trim().charAt(0).toUpperCase()}
+                    highlight={highlightId === org.id}
+                    trailing={
+                      <>
+                        <Pill variant={org.role}>{org.role}</Pill>
+                        {org.role === "owner" && (
+                          <ButtonLink
+                            href={`${API}/orgs/${org.id}/github/install`}
+                            className="!px-lg !py-xs text-sm"
+                          >
+                            Install GitHub App
+                          </ButtonLink>
+                        )}
+                      </>
+                    }
+                  />
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </Panel>
+      {dialogOpen && (
+        <CreateOrgDialog onClose={() => setDialogOpen(false)} onCreated={onCreated} />
+      )}
     </main>
   );
 }

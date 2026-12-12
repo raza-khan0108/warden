@@ -5,7 +5,17 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        bg: { cream: "var(--bg-cream)", dark: "var(--bg-dark)" },
+        bg: {
+          cream: "var(--bg-cream)",
+          dark: "var(--bg-dark)",
+          card: "var(--bg-card)",
+          panel: "var(--bg-panel)",
+          "panel-light": "var(--bg-panel-light)",
+          hatch: "var(--bg-hatch)",
+        },
+        muted: { DEFAULT: "var(--text-muted)", dark: "var(--text-muted-dark)" },
+        danger: "var(--danger)",
+        overlay: "var(--overlay)",
         line: "var(--border-soft)",
         accent: { DEFAULT: "var(--accent)", hover: "var(--accent-hover)" },
         ink: "var(--text-dark)",
@@ -18,7 +28,13 @@ const config: Config = {
           "active-text": "var(--status-active-text)",
         },
       },
-      borderRadius: { card: "var(--radius-card)", pill: "var(--radius-pill)" },
+      borderRadius: {
+        card: "var(--radius-card)",
+        panel: "var(--radius-panel)",
+        field: "var(--radius-field)",
+        pill: "var(--radius-pill)",
+      },
+      fontFamily: { sans: ["var(--font-sans)"] },
       spacing: {
         xs: "var(--space-xs)",
         sm: "var(--space-sm)",
