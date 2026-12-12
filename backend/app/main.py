@@ -1,8 +1,20 @@
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import auth, github, orgs
+from app.config import get_settings
 
 app = FastAPI(title="Warden API")
+
+# The browser calls the API cross-origin (frontend :3000 -> API :8000) with the session
+# cookie, so allow exactly the configured frontend origin with credentials (never "*").
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[get_settings().frontend_url],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Content-Type"],
+)
 
 app.include_router(auth.router)
 app.include_router(orgs.router)
