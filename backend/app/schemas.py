@@ -289,3 +289,64 @@ class OverviewOut(BaseModel):
     cached: bool
     sha: str
     message: str | None = None
+
+
+# ---------------------------------------------------------------- MCP gateway
+
+class ToolCallOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    tool: str
+    risk: str
+    status: str
+    args: dict[str, Any]
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    repository_id: uuid.UUID | None = None
+    agent_run_id: uuid.UUID | None = None
+    requested_by: uuid.UUID | None = None
+    created_at: datetime
+    expires_at: datetime | None = None
+    decided_at: datetime | None = None
+    executed_at: datetime | None = None
+    decision: Literal["approve", "reject"] | None = None
+    decided_by: uuid.UUID | None = None
+    decision_reason: str | None = None
+
+
+class RejectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class AuditLogOut(BaseModel):
+    id: uuid.UUID
+    org_id: uuid.UUID
+    actor: str
+    action: str
+    target: str | None = None
+    metadata: dict[str, Any]
+    ts: datetime
+
+
+# ---------------------------------------------------------------- gateway agent
+
+class AgentRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=4000)
+    repo_id: uuid.UUID | None = Field(default=None, description="Limit the run to one repository")
+
+
+class AgentRunOut(BaseModel):
+    id: uuid.UUID
+    status: Literal["running", "awaiting_approval", "completed", "failed"]
+    final: str | None = None
+    error: str | None = None
+    steps: int
+    tokens: int | None = None
+    cost: float | None = None
+    trace_id: str | None = None
+    tool_calls: list[ToolCallOut]

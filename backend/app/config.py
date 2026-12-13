@@ -95,6 +95,9 @@ class Settings(BaseSettings):
     langfuse_host: str = "https://cloud.langfuse.com"
 
     secret_key: str = "change-me"
+    approval_ttl_seconds: int = 86400  # how long a pending write waits for a human decision
+    agent_max_steps: int = 8  # LLM calls per agent run; hitting it fails the run
+    agent_max_writes: int = 3  # write requests per run; hitting it fails the run
     env: str = "development"
     frontend_url: str = "http://localhost:3000"
 

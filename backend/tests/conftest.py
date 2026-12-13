@@ -5,6 +5,15 @@ os.environ["ENV"] = "test"
 os.environ.setdefault(
     "DATABASE_URL", "postgresql+psycopg://warden:warden@localhost:5432/warden"
 )
+
+# The `db` fixture truncates every table (audit_logs included, trigger disabled). Refuse to run
+# against anything that is not a *_test database, e.g. when DATABASE_URL was forgotten.
+_db_name = os.environ["DATABASE_URL"].rsplit("/", 1)[-1].split("?")[0]
+if not _db_name.endswith("_test") and not os.environ.get("CI"):  # CI's DB is throwaway
+    raise RuntimeError(
+        f"Refusing to run tests against database {_db_name!r}: set DATABASE_URL to a *_test "
+        "database (see docs/progress.md, Dev environment notes)."
+    )
 os.environ["SECRET_KEY"] = "test-secret"
 os.environ["GITHUB_WEBHOOK_SECRET"] = "whsec-test"
 os.environ["GITHUB_APP_SLUG"] = "warden-test"
@@ -28,6 +37,7 @@ from app.services.sessions import COOKIE_NAME, create_session_token  # noqa: E40
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 TABLES = (
+    "approvals, tool_calls, tool_policies, "
     "llm_cache, org_token_usage, messages, conversations, agent_runs, symbol_graph, blame_cache, "
     "ingestion_jobs, chunks, documents, repositories, "
     "integrations, memberships, organizations, users"
@@ -51,7 +61,10 @@ def migrated():
 def db(migrated) -> Session:
     """A session on a freshly truncated database."""
     with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE"))
+        # audit_logs is append-only (triggers); lift the truncate guard only for this reset.
+        conn.execute(text("ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_no_truncate"))
+        conn.execute(text(f"TRUNCATE {TABLES}, audit_logs RESTART IDENTITY CASCADE"))
+        conn.execute(text("ALTER TABLE audit_logs ENABLE TRIGGER audit_logs_no_truncate"))
     session = SessionLocal()
     try:
         yield session
@@ -181,3 +194,43 @@ def delays(monkeypatch):
         tasks.run_ingestion_job, "delay", lambda job_id, org_id: calls.append((job_id, org_id))
     )
     return calls
+
+
+# ------------------------------------------------------------------ MCP gateway test support
+
+@pytest.fixture(autouse=True)
+def _reset_fake_writer():
+    """The fake GitHub writer records calls in a module list; start every test clean."""
+    from app.mcp import github_tools
+
+    github_tools.reset_fake_writer()
+    yield
+    github_tools.reset_fake_writer()
+
+
+@pytest.fixture
+def gw(db, make_user, make_org, make_repo, client_for, add_member):
+    """Two orgs (A: owner + member, repo acme/app; B: owner, repo other/secret) + fake GitHub."""
+    from types import SimpleNamespace
+
+    from app.services.github_app import set_fake_github_data
+
+    owner, member, owner_b = make_user("o"), make_user("m"), make_user("x")
+    org = make_org(owner)
+    add_member(org, member)
+    org_b = make_org(owner_b)
+    repo = make_repo(org, "acme/app")
+    repo_b = make_repo(org_b, "other/secret")
+    set_fake_github_data({
+        "issues": {
+            "acme/app": [{"number": 1, "title": "bug", "body": "b", "state": "open"}],
+            "other/secret": [{"number": 1, "title": "b-issue", "body": "b", "state": "open"}],
+        },
+        "pulls": {"acme/app": [{"number": 2, "title": "pr", "state": "open"}]},
+        "diffs": {"acme/app#2": "diff --git a b"},
+        "files": {"acme/app@abc1234:README.md": "hello"},
+    })
+    return SimpleNamespace(
+        db=db, owner=owner, member=member, owner_b=owner_b, org=org, org_b=org_b, repo=repo,
+        repo_b=repo_b, c=client_for,
+    )

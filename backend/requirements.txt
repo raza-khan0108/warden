@@ -24,3 +24,4 @@ tree-sitter-rust
 tree-sitter-ruby
 fastembed
 langfuse<3
+jsonschema

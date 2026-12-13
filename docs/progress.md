@@ -1,6 +1,7 @@
 # Warden build progress
 
-Read this first when resuming. Last updated 2026-12-13, after Week 3 (retrieval/chat), uncommitted.
+Read this first when resuming. Last updated 2026-12-13, after Week 4 (MCP gateway). Week 4 is uncommitted;
+the last commit is `d8f4b24`.
 Specs: `docs/architecture.md` (design, data model), `docs/v1-scope.md` (scope, 6-week plan),
 `CLAUDE.md` (rules, subagents, theme).
 
@@ -11,7 +12,8 @@ Specs: `docs/architecture.md` (design, data model), `docs/v1-scope.md` (scope, 6
 | UI | Warden Cream v2 theme from `docs/ui-reference/warden_design.jpg`, orgs page + create dialog | **Done** |
 | 2 | Ingestion: installation tokens, repo fetch, tree-sitter chunking, issues/PRs, embeddings, Celery jobs, job status UI, webhooks, LLM-export endpoint | **Done.** Verified live on GitHub + Redis + Celery on 2026-12-12; Voyage not yet (no key) |
 | 3 | Retrieval/chat: hybrid search, streaming chat + citations, code viewer, diagram agent, tracing, retrieval evals | **Built, verified live 2026-12-13, uncommitted.** Answer quality unverified (no Anthropic key) |
-| 4-6 | MCP gateway, PR agent + approvals, evals/hardening | not started |
+| 4 | MCP gateway + policy engine, approvals API, audit log, agent loop | **Built, uncommitted.** Offline-tested (786 pass); real GitHub write path never run |
+| 5-6 | PR agent + approvals UI, evals/hardening | not started |
 
 `main` is at `4710dee` (UI refresh), after `6318c8f` (Week 1 close-out) and `ae12b21` (Week 1).
 CI (`.github/workflows/ci.yml`) is green on `main`.
@@ -236,7 +238,90 @@ worker-started full re-indexes do not refresh `github_private`; only the UI trig
    adding worker containers, not threads.
 7. **Infra:** Postgres+pgvector and Redis move to managed services; AWS path is still undecided (see CLAUDE.md).
 
+## Week 4: MCP gateway, approvals, audit, agent loop (2026-12-13, uncommitted)
+Plan: `C:\Users\Raza\.claude\plans\hazy-splashing-cocoa.md` (approved). Decision: **in-process tool layer** over the
+GitHub REST API behind one gateway, not the official GitHub MCP server (that server takes its token at process start,
+so a per-call token would mean a process per call, and it would add a second place where write tools exist).
+
+- **Migration `0010`** (applied to the dev DB): `tool_policies`, `tool_calls`, `approvals`, `audit_logs`, plus
+  `agent_runs.user_id/state/steps/conversation_id`. `audit_logs.org_id` has no FK, so deleting an org cannot cascade into
+  it. Models in `app/models/{tool_policy,tool_call,approval,audit_log}.py`.
+- **Registry** `app/mcp/{registry,tools}.py`. Read: `search_chunks`, `get_file_at_sha`, `list_issues`, `get_issue`,
+  `list_pulls`, `get_pull`, `get_pr_diff`. Write: `post_pr_comment`, `create_issue`. Every schema is
+  `additionalProperties:false`; the repo is named by `owner/name` only. Risk comes from code, never from the DB.
+- **Policy** `services/policy.py`: org/global `tool_policies` rows can only tighten (disable a tool, or force approval on
+  a read). A write can never resolve to auto-execute: code ignores a loose row, and the DB CHECK
+  `risk <> 'write' OR requires_approval` rejects it.
+- **Gateway** `app/mcp/gateway.py`: `execute(db, org_id, tool, args, run_context)`: unknown tool -> schema -> policy ->
+  repo allowlist (looked up in `repositories` by org, never from model output) -> `tool_calls` row. Reads run and store a
+  redacted result. Writes stop at `pending_approval` and never call a handler. `execute_approved` is the only path that
+  runs a write: needs an `approvals` row (approve) and an unexpired call, then an atomic claim to `executing`.
+  At-most-once: a crash leaves `executing`, never auto-retried. Only `services/approvals.py` calls it (AST test).
+- **GitHub tools** `app/mcp/github_tools.py` (all write HTTP lives here, plus `FakeGitHubWriter` when `ENV=test`),
+  `token_mint.py` (per-call installation token scoped to one repo and the tool's minimum permissions, never stored),
+  `redact.py` (token/PEM/JWT patterns and configured secrets, applied before any write to `tool_calls`, audit, runs).
+- **Approvals API** (owner only): `GET /orgs/{org}/approvals?status=`, `POST .../{id}/approve`, `POST .../{id}/reject`.
+  Row lock, lazy expiry (`APPROVAL_TTL_SECONDS`, default 24h; 409 after), repeat approve returns the stored state.
+  A call stuck in `approved` (process died before the claim) is finished by a repeat approve. Pending list includes reads
+  that a policy row forced to need approval.
+- **Audit** `services/audit.py`, `GET /orgs/{org}/audit` (owner, read-only, limit <= 200). Append-only in Postgres via
+  row triggers (UPDATE/DELETE) and a statement trigger (TRUNCATE); verified on a raw connection.
+- **Agent loop** `agents/gateway_agent.py`, `POST /orgs/{org}/agent/runs`, `GET .../runs/{id}`. LangGraph
+  plan/act/observe/interrupt/final. No native tool-calling: the model returns one strict JSON action per step
+  (`{"tool","args"}` or `{"final"}`, one repair retry). It calls tools only through `gateway.execute`; caps
+  `AGENT_MAX_STEPS=8`, `AGENT_MAX_WRITES=3`. At a write the run saves redacted state in `agent_runs.state`
+  (`awaiting_approval`); approving or rejecting resumes it after the approval commits (`api/approvals.py`
+  `_resume_agent`, errors swallowed so an approval never rolls back). Uses the LLM router with the privacy gate (fail
+  closed) and the token budget; no response cache.
+- **Prompt injection**: tool results and retrieved text are wrapped as `<untrusted_data>` and escaped; there is no
+  approve/policy tool; the gateway derives org, repo and installation. Worst case from injected text: pending rows (max 3
+  per run) that the owner sees with full args.
+- **Guards**: `tests/test_write_boundary.py` (no GitHub write call outside the gateway/allow-list),
+  `tests/test_execute_approved_boundary.py`.
+
+**Review (read-only, by a Sonnet agent; the Opus reviewer failed to start, model unavailable to subagents):**
+VERIFIED WITH CAVEATS. Found and fixed: **F1** a newline in a `get_file_at_sha` path hid `..` from the schema, so httpx
+collapsed the URL onto another API endpoint and bypassed the repo allowlist (reads only). Schema now uses `\Z`, forbids
+control characters, `.`/`..`/empty segments, and the client re-checks. Also fixed: tests refuse a non-`*_test` database
+(**F2**; the `db` fixture truncates `audit_logs`), a repeat approve finishes an `approved` call (**F6**), NUL bytes no
+longer crash the gateway, and the approvals list shows forced-approval reads.
+
+**Tests:** 786 pass, 1 skipped (live write), 0 failed; ruff clean (`.venv/Scripts/python -m pytest`, test DB).
+`tests/test_week4_acceptance.py` is the "done when" flow: agent asks to comment on PR 2 -> `awaiting_approval` -> owner
+approves twice -> one write -> run `completed` -> audit `requested, pending_approval, approved, executing, executed`.
+It uses the fake LLM, fake writer, test DB, no network.
+
+**NOT verified (do before relying on it):**
+- The real write path: `HttpGitHubWriter` and the live token mint are tested only against `httpx.MockTransport`. No real
+  comment was ever posted. `tests/live/test_live_write.py` is a skeleton, skipped unless `WARDEN_LIVE_WRITE=1` and
+  `WARDEN_LIVE_REPO` are set and `ENV` is not `test`. Do not enable it without your say-so; it is not wired to post yet.
+- The agent loop on a real LLM (Groq/Gemini/Ollama/Anthropic): JSON compliance is untested; free models may wrap JSON in
+  code fences, which the parser rejects after one repair.
+- Read tools use the cached installation token, not a per-call least-privilege one (only writes mint per call).
+- **Dev stack:** the backend/worker images predate `jsonschema`. I `pip install`ed it into the running containers and
+  restarted; a recreate (`up --build`, `--force-recreate`) loses it and the backend crashes on import. Rebuilding failed
+  twice on pip timeouts from inside Docker. `requirements.txt` already lists it, so a rebuild on a stable network fixes it.
+  On the dev stack `ENV` is not `test`, so approving a write there would post to GitHub for real.
+
+**Open findings from the review (not fixed):**
+- **F4** the approval is not bound to an args hash (a DB-level edit of `tool_calls.args` between approval and execution
+  would run the edited args). Fix: store `args_sha256`, copy it into `approvals`, verify in `execute_approved`.
+- **F3** the app connects as the table-owning superuser, so it could drop the audit triggers. Fix: a non-owner DB role,
+  `REVOKE UPDATE, DELETE, TRUNCATE`, triggers `ENABLE ALWAYS` (deferred by the plan).
+- **F5** the write-boundary test is regex-based and evadable (aliasing, `getattr`, `urllib`, new files under `mcp/`). Move
+  to an AST check.
+- **F7** if an installation moves to another GitHub account, old repos stay connected: confirm the repo is in
+  `/installation/repositories` before a write.
+- **F8** no per-org cap on pending approvals (a member can flood the inbox); denied/replayed calls write no audit row;
+  `ENV=test` in production would fake-execute writes; `approvals.org_id` has no composite FK to `tool_calls`.
+- Redaction matches raw tokens only (not base64/URL-encoded). `audit.record` timestamps come from an in-process clock, so
+  ordering across worker processes can tie. Expiry is lazy (Celery sweep is Week 6). Runs are synchronous in the request.
+
 ## Next / open
+- **Week 5**: approval inbox UI (diff/patch view), webhook-triggered PR review, issue summary and duplicates. The
+  chat page has no "ask the agent" button yet; the API (`/agent/runs`) is ready.
+- Before Week 5: rebuild the Docker images, run one live comment on your test repo (with your explicit go-ahead), and
+  decide on F4/F7/F8 above.
 - Add `line_range` to some eval cases. Re-run the calibration (below) if the embedding model changes.
 - Add `ANTHROPIC_API_KEY` (and Langfuse keys) to `.env` to test real answers and traces: the Anthropic and
   Langfuse paths are covered by stubs only.

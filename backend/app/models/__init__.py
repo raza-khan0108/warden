@@ -1,4 +1,6 @@
 from app.models.agent_run import AgentRun
+from app.models.approval import Approval
+from app.models.audit_log import AuditLog
 from app.models.base import Base
 from app.models.blame_cache import BlameCache
 from app.models.chunk import Chunk
@@ -13,10 +15,14 @@ from app.models.org_token_usage import OrgTokenUsage
 from app.models.organization import Organization
 from app.models.repository import Repository
 from app.models.symbol_graph import SymbolGraph
+from app.models.tool_call import ToolCall
+from app.models.tool_policy import ToolPolicy
 from app.models.user import User
 
 __all__ = [
     "AgentRun",
+    "Approval",
+    "AuditLog",
     "Base",
     "BlameCache",
     "Chunk",
@@ -32,5 +38,7 @@ __all__ = [
     "Repository",
     "Role",
     "SymbolGraph",
+    "ToolCall",
+    "ToolPolicy",
     "User",
 ]

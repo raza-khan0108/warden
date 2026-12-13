@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Protocol
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 import httpx
 import jwt
@@ -131,6 +131,9 @@ class GitHubClient(Protocol):
     def list_issue_comments(self, full_name: str, number: int) -> list[dict]: ...
     def get_pr_diff(self, full_name: str, number: int) -> str: ...
     def get_blame(self, full_name: str, sha: str, path: str) -> list[dict]: ...
+    def get_file_at_sha(self, full_name: str, path: str, sha: str) -> str: ...
+    def get_issue(self, full_name: str, number: int) -> dict: ...
+    def get_pull(self, full_name: str, number: int) -> dict: ...
 
 
 # installation_id -> (token, expires_at_epoch). In-process cache.
@@ -266,6 +269,30 @@ class HttpGitHubClient:
                 c, f"/repos/{full_name}/pulls/{number}", accept="application/vnd.github.diff"
             ).text
 
+    def get_file_at_sha(self, full_name: str, path: str, sha: str) -> str:
+        """Raw file text at a commit (GET contents API, raw media type)."""
+        # Defense in depth behind the tool schema: a `.`/`..` segment would let httpx collapse the
+        # URL onto another API endpoint, escaping the repo allowlist.
+        if any(seg in ("", ".", "..") for seg in path.split("/")) or any(
+            ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path
+        ):
+            raise GitHubError("GET", "/contents", None, "invalid path")
+        with self._client() as c:
+            return self._request(
+                c,
+                f"/repos/{full_name}/contents/{quote(path, safe='/')}",
+                params={"ref": sha},
+                accept="application/vnd.github.raw+json",
+            ).text
+
+    def get_issue(self, full_name: str, number: int) -> dict:
+        with self._client() as c:
+            return self._request(c, f"/repos/{full_name}/issues/{int(number)}").json()
+
+    def get_pull(self, full_name: str, number: int) -> dict:
+        with self._client() as c:
+            return self._request(c, f"/repos/{full_name}/pulls/{int(number)}").json()
+
     def get_blame(self, full_name: str, sha: str, path: str) -> list[dict]:
         """Read-only GraphQL query (POST /graphql carries a query, never a mutation).
 
@@ -332,7 +359,7 @@ def set_fake_github_data(data: dict[str, Any] | None) -> None:
       repos: [repo dict]; branches: {full_name: {branch: sha}};
       tarballs: {"full_name@sha": bytes}; compare: {"full_name": {"base...head": [file dicts]}};
       issues / pulls: {full_name: [dict]}; comments: {"full_name#n": [dict]};
-      diffs: {"full_name#n": str};
+      diffs: {"full_name#n": str}; files: {"full_name@sha:path": str};
       blame: {"full_name@sha:path": [normalized range dict]} (see get_blame)
     """
     _fake_data.clear()
@@ -398,6 +425,25 @@ class FakeGitHubClient:
 
     def get_pr_diff(self, full_name: str, number: int) -> str:
         return self.data.get("diffs", {}).get(f"{full_name}#{number}", "")
+
+    def get_file_at_sha(self, full_name: str, path: str, sha: str) -> str:
+        try:
+            return self.data["files"][f"{full_name}@{sha}:{path}"]
+        except KeyError:
+            p = f"/repos/{full_name}/contents/{path}"
+            raise GitHubError("GET", p, 404, "Not Found") from None
+
+    def get_issue(self, full_name: str, number: int) -> dict:
+        for i in self.data.get("issues", {}).get(full_name, []):
+            if i.get("number") == number and "pull_request" not in i:
+                return dict(i)
+        raise GitHubError("GET", f"/repos/{full_name}/issues/{number}", 404, "Not Found")
+
+    def get_pull(self, full_name: str, number: int) -> dict:
+        for p in self.data.get("pulls", {}).get(full_name, []):
+            if p.get("number") == number:
+                return dict(p)
+        raise GitHubError("GET", f"/repos/{full_name}/pulls/{number}", 404, "Not Found")
 
     def get_blame(self, full_name: str, sha: str, path: str) -> list[dict]:
         key = f"{full_name}@{sha}:{path}"
