@@ -237,3 +237,55 @@ class BlameOut(BaseModel):
     sha: str
     ranges: list[BlameRangeOut]
     cached: bool = Field(description="True when served from blame_cache without calling GitHub")
+
+
+# ---- diagram: interactive graph + AI overview ----
+
+
+class GraphDefinitionOut(BaseModel):
+    name: str
+    kind: str
+    start_line: int
+    end_line: int
+
+
+class GraphNodeOut(BaseModel):
+    id: str = Field(description="Repo-relative path; unique")
+    path: str
+    label: str = Field(description="Basename, or folder/basename when two nodes share a basename")
+    folder: str = Field(description="Up to the first two directory components; '' for root files")
+    language: str | None = None
+    in_degree: int
+    out_degree: int
+    definitions: list[GraphDefinitionOut] = Field(description="Up to 8, top-level first")
+
+
+class GraphEdgeOut(BaseModel):
+    source: str
+    target: str
+
+
+class GraphFolderOut(BaseModel):
+    id: str
+    label: str
+    count: int
+
+
+class GraphOut(BaseModel):
+    sha: str
+    truncated: bool = Field(description="True when more modules exist than were returned")
+    total_modules: int
+    total_edges: int
+    nodes: list[GraphNodeOut]
+    edges: list[GraphEdgeOut] = Field(description="Internal imports only; both ends are nodes")
+    folders: list[GraphFolderOut]
+
+
+class OverviewOut(BaseModel):
+    mermaid: str = Field(description="Validated Mermaid flowchart (never raw model text)")
+    source: Literal["ai", "fallback"]
+    provider: str | None = None
+    model: str | None = None
+    cached: bool
+    sha: str
+    message: str | None = None

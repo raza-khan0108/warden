@@ -32,7 +32,47 @@ export type DiagramOut = {
   message?: string | null;
 };
 
-export type ViewerErrorKind = "signed_out" | "not_found" | "conflict" | "upstream" | "other";
+export type GraphDefinition = { name: string; kind: string; start_line: number; end_line: number };
+export type GraphNodeOut = {
+  id: string;
+  path: string;
+  label: string;
+  folder: string;
+  language: string | null;
+  in_degree: number;
+  out_degree: number;
+  definitions: GraphDefinition[];
+};
+export type GraphEdgeOut = { source: string; target: string };
+export type GraphFolderOut = { id: string; label: string; count: number };
+export type GraphOut = {
+  sha: string;
+  truncated: boolean;
+  total_modules: number;
+  total_edges: number;
+  nodes: GraphNodeOut[];
+  edges: GraphEdgeOut[];
+  folders: GraphFolderOut[];
+};
+
+export type OverviewOut = {
+  mermaid: string;
+  source: "ai" | "fallback";
+  provider: string | null;
+  model: string | null;
+  cached: boolean;
+  sha: string;
+  message: string | null;
+};
+
+export type ViewerErrorKind =
+  | "signed_out"
+  | "not_found"
+  | "conflict"
+  | "private"
+  | "budget"
+  | "upstream"
+  | "other";
 
 export class ViewerError extends Error {
   constructor(
@@ -49,14 +89,20 @@ function kindFor(status: number): ViewerErrorKind {
   if (status === 401 || status === 403) return "signed_out";
   if (status === 404) return "not_found";
   if (status === 409) return "conflict";
-  if (status === 502) return "upstream";
+  if (status === 429) return "budget";
+  if (status === 502 || status === 503) return "upstream";
   return "other";
 }
 
-async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+async function getJson<T>(
+  url: string,
+  signal?: AbortSignal,
+  init?: RequestInit,
+  kindOverride?: Partial<Record<number, ViewerErrorKind>>,
+): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(url, { credentials: "include", signal });
+    res = await fetch(url, { credentials: "include", signal, ...init });
   } catch (e) {
     if ((e as Error).name === "AbortError") throw e;
     throw new ViewerError("other", 0, "Could not reach the server.");
@@ -69,7 +115,7 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
     } catch {
       /* ignore */
     }
-    throw new ViewerError(kindFor(res.status), res.status, detail);
+    throw new ViewerError(kindOverride?.[res.status] ?? kindFor(res.status), res.status, detail);
   }
   return (await res.json()) as T;
 }
@@ -85,3 +131,12 @@ export const fetchBlame = (orgId: string, repoId: string, path: string, sha: str
 
 export const fetchDiagram = (orgId: string, repoId: string, signal?: AbortSignal) =>
   getJson<DiagramOut>(`${API}/orgs/${orgId}/repos/${repoId}/diagram`, signal);
+
+export const fetchGraph = (orgId: string, repoId: string, signal?: AbortSignal) =>
+  getJson<GraphOut>(`${API}/orgs/${orgId}/repos/${repoId}/graph`, signal);
+
+/** POST; 409 means the repo is private and no allowed provider exists, so it maps to "private". */
+export const fetchOverview = (orgId: string, repoId: string, signal?: AbortSignal) =>
+  getJson<OverviewOut>(`${API}/orgs/${orgId}/repos/${repoId}/diagram/overview`, signal, { method: "POST" }, {
+    409: "private",
+  });

@@ -9,6 +9,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@xyflow/react": "^13.1.0",
+    "elkjs": "^0.12.2",
     "mermaid": "11.4.1",
     "next": "^14",
     "react": "^18",
