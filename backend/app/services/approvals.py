@@ -118,7 +118,8 @@ def approve(db: Session, org_id: uuid.UUID, tool_call_id: uuid.UUID, user: User)
         db.rollback()
         raise ApprovalError(409, f"Tool call is {row.status}, not pending approval")
 
-    db.add(Approval(org_id=org_id, tool_call_id=row.id, decided_by=user.id, decision="approve"))
+    db.add(Approval(org_id=org_id, tool_call_id=row.id, decided_by=user.id, decision="approve",
+                     args_sha256=row.args_sha256))
     row.status = "approved"
     row.decided_at = _now()
     audit.record(

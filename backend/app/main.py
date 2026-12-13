@@ -17,6 +17,13 @@ from app.api import (
     webhooks,
 )
 from app.config import get_settings
+from app.mcp.redact import install_log_redaction, register_configured_secrets
+from app.safety import assert_boot_safe
+
+# Refuse to boot in an unsafe fake-writes configuration, before anything can run.
+assert_boot_safe()
+register_configured_secrets()
+install_log_redaction()
 
 app = FastAPI(title="Warden API")
 

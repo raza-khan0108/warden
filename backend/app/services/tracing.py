@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from typing import Any, Protocol
 
 from app.config import get_settings
+from app.mcp.redact import redact
 
 log = logging.getLogger(__name__)
 
@@ -82,7 +83,7 @@ class _LangfuseSpan:
     def end(self, output: Any = None, level: str | None = None) -> None:
         kw: dict[str, Any] = {}
         if output is not None:
-            kw["output"] = output
+            kw["output"] = redact(output)
         if level is not None:
             kw["level"] = level
         _safe(lambda: self._obj.end(**kw))
@@ -92,13 +93,15 @@ class LangfuseTrace:
     def __init__(self, client: Any, trace_id: str, name: str, input: Any, metadata: dict | None):
         self.trace_id = trace_id
         self._client = client
-        _safe(lambda: client.trace(id=trace_id, name=name, input=input, metadata=metadata))
+        _safe(lambda: client.trace(
+            id=trace_id, name=name, input=redact(input), metadata=redact(metadata)))
 
     def _observe(self, kind: str, name: str, **kw: Any):
         @contextmanager
         def cm():
+            safe_kw = {k: (redact(v) if k == "input" else v) for k, v in kw.items()}
             obj = _safe(
-                lambda: getattr(self._client, kind)(trace_id=self.trace_id, name=name, **kw)
+                lambda: getattr(self._client, kind)(trace_id=self.trace_id, name=name, **safe_kw)
             )
             span = _LangfuseSpan(obj)
             try:
@@ -118,7 +121,7 @@ class LangfuseTrace:
         return self._observe("generation", name, model=model, input=input)
 
     def end(self, output: Any = None) -> None:
-        _safe(lambda: self._client.trace(id=self.trace_id, output=output))
+        _safe(lambda: self._client.trace(id=self.trace_id, output=redact(output)))
 
     def flush(self) -> None:
         _safe(self._client.flush)

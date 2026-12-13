@@ -53,6 +53,8 @@ class ToolCall(IdMixin, TimestampMixin, Base):
     result: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     error: Mapped[str | None] = mapped_column(Text)
     idempotency_key: Mapped[str]
+    # SHA-256 of the canonical (tool, repo, installation, args); NULL on a write fails closed.
+    args_sha256: Mapped[str | None] = mapped_column(Text)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -11,7 +11,8 @@ if config.config_file_name is not None:
     logging.config.fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
-url = get_settings().database_url
+_settings = get_settings()
+url = _settings.owner_database_url or _settings.database_url  # migrations run as the owner
 
 
 def run_migrations_offline() -> None:

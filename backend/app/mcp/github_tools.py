@@ -11,6 +11,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.safety import fakes_allowed
 from app.services.github_app import (
     GitHubError,
     _headers,
@@ -30,6 +31,11 @@ class HandlerContext:
     repo_id: uuid.UUID
     repo_full_name: str
     installation_id: int
+    read_token: str | None = None  # repo+permission scoped token minted by the gateway
+
+
+def _client(ctx: HandlerContext):
+    return get_github_client(ctx.installation_id, scoped_token=ctx.read_token)
 
 
 def _cap(s: str) -> tuple[str, bool]:
@@ -74,7 +80,7 @@ def h_search_chunks(ctx: HandlerContext, a: dict) -> dict:
 
 def h_get_file_at_sha(ctx: HandlerContext, a: dict) -> dict:
     text, truncated = _cap(
-        get_github_client(ctx.installation_id).get_file_at_sha(
+        _client(ctx).get_file_at_sha(
             ctx.repo_full_name, a["path"], a["sha"]
         )
     )
@@ -82,32 +88,32 @@ def h_get_file_at_sha(ctx: HandlerContext, a: dict) -> dict:
 
 
 def h_list_issues(ctx: HandlerContext, a: dict) -> dict:
-    items = get_github_client(ctx.installation_id).list_issues(ctx.repo_full_name, a.get("since"))
+    items = _client(ctx).list_issues(ctx.repo_full_name, a.get("since"))
     return {"issues": [_item(i, _ISSUE_KEYS) for i in items[:MAX_ITEMS]], "total": len(items)}
 
 
 def h_get_issue(ctx: HandlerContext, a: dict) -> dict:
     return {"issue": _item(
-        get_github_client(ctx.installation_id).get_issue(ctx.repo_full_name, a["number"]),
+        _client(ctx).get_issue(ctx.repo_full_name, a["number"]),
         _ISSUE_KEYS,
     )}
 
 
 def h_list_pulls(ctx: HandlerContext, a: dict) -> dict:
-    items = get_github_client(ctx.installation_id).list_pulls(ctx.repo_full_name, a.get("since"))
+    items = _client(ctx).list_pulls(ctx.repo_full_name, a.get("since"))
     return {"pulls": [_item(i, _PULL_KEYS) for i in items[:MAX_ITEMS]], "total": len(items)}
 
 
 def h_get_pull(ctx: HandlerContext, a: dict) -> dict:
     return {"pull": _item(
-        get_github_client(ctx.installation_id).get_pull(ctx.repo_full_name, a["number"]),
+        _client(ctx).get_pull(ctx.repo_full_name, a["number"]),
         _PULL_KEYS,
     )}
 
 
 def h_get_pr_diff(ctx: HandlerContext, a: dict) -> dict:
     diff, truncated = _cap(
-        get_github_client(ctx.installation_id).get_pr_diff(ctx.repo_full_name, a["number"])
+        _client(ctx).get_pr_diff(ctx.repo_full_name, a["number"])
     )
     return {"number": a["number"], "diff": diff, "truncated": truncated}
 
@@ -184,7 +190,7 @@ class FakeGitHubWriter:
 
 
 def get_github_writer() -> GitHubWriter:
-    if get_settings().env == "test":
+    if fakes_allowed():
         return FakeGitHubWriter()
     return HttpGitHubWriter()
 

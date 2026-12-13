@@ -69,7 +69,8 @@ def test_webhook_created_handled_no_db_write(client):
 
 
 def test_webhook_unknown_action_ignored(client):
-    r = _post_hook(client, {"action": "suspend", "installation": {"id": 1}})
+    # `suspend` is handled since Phase B (installation reconcile); use a truly unknown action.
+    r = _post_hook(client, {"action": "frobnicate", "installation": {"id": 1}})
     assert r.json() == {"status": "ignored"}
 
 

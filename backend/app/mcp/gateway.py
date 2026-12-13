@@ -19,18 +19,30 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import jsonschema
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.mcp import github_tools, registry
+from app.mcp.integrity import call_digest, digests_equal
 from app.mcp.redact import redact, redact_exception, redact_text
-from app.mcp.token_mint import mint_installation_token
-from app.models import Approval, Repository, ToolCall
+from app.mcp.token_mint import mint_installation_token, mint_read_token, release_token
+from app.models import Approval, AuditLog, Repository, ToolCall
 from app.services import audit, policy, tenancy
+from app.services.github_app import get_github_client
 
 ERROR_CAP = 1000
+OPEN_STATUSES = ("pending_approval", "approved", "executing")
+MAX_REPLAY_AUDITS = 3  # per tool call: keeps audit volume bounded under client retry storms
+
+
+class _Refused(RuntimeError):
+    """Fails a claimed call closed inside execute_approved; `action` is its audit action."""
+
+    def __init__(self, message: str, action: str = "tool.failed"):
+        super().__init__(message)
+        self.action = action
 
 
 @dataclass
@@ -87,6 +99,48 @@ def _finish_denied(
     return ToolResult("denied", row.id if row else None, None, reason)
 
 
+def repo_covered(client, repo: Repository) -> bool:
+    """Live check that the installation still lists this repository (by GitHub id or name).
+    Raises whatever the client raises; callers treat any error as NOT covered for writes."""
+    fn = getattr(client, "list_covered_repos", None) or client.list_installation_repos
+    for r in fn():
+        if r.get("id") == "*":  # fake client with no repo list configured
+            return True
+        if r.get("id") is not None and int(r["id"]) == repo.github_repo_id:
+            return True
+        if r.get("full_name") == repo.full_name:
+            return True
+    return False
+
+
+def _open_count(db: Session, org_id: uuid.UUID, user_id: uuid.UUID | None = None) -> int:
+    q = select(func.count()).select_from(ToolCall).where(
+        ToolCall.org_id == org_id, ToolCall.status.in_(OPEN_STATUSES)
+    )
+    if user_id is not None:
+        q = q.where(ToolCall.requested_by == user_id)
+    return db.scalar(q) or 0
+
+
+def _audit_replay(db: Session, org_id: uuid.UUID, actor: str, prior: ToolCall) -> None:
+    seen = db.scalar(
+        select(func.count()).select_from(AuditLog).where(
+            AuditLog.org_id == org_id, AuditLog.action == "tool.replayed",
+            AuditLog.meta["tool_call_id"].astext == str(prior.id),
+        )
+    ) or 0
+    if seen < MAX_REPLAY_AUDITS:
+        audit.record(db, org_id, actor, "tool.replayed", prior.tool,
+                     {"tool_call_id": str(prior.id)})
+        db.commit()
+
+
+def _replayed(db: Session, org_id: uuid.UUID, actor: str, key: str) -> ToolResult:
+    prior = _existing(db, org_id, key)
+    _audit_replay(db, org_id, actor, prior)
+    return _to_result(prior)
+
+
 def _insert_call(db: Session, row: ToolCall) -> ToolCall | None:
     """Insert, or return None when (org_id, idempotency_key) already exists."""
     try:
@@ -129,7 +183,10 @@ def execute(
     prior = _existing(db, org_id, key)
     if prior is not None:
         if prior.tool != tool_name or prior.args != safe_args:
-            return ToolResult("denied", None, None, "idempotency key reused for a different call")
+            return _finish_denied(
+                db, org_id, None, tool_name, actor, "idempotency key reused for a different call"
+            )
+        _audit_replay(db, org_id, actor, prior)
         return _to_result(prior)
 
     audit.record(db, org_id, actor, "tool.requested", tool_name, {"args_hash": args_hash})
@@ -138,7 +195,7 @@ def execute(
     if t is None:
         row.error = "unknown tool"
         if _insert_call(db, row) is None:
-            return _to_result(_existing(db, org_id, key))
+            return _replayed(db, org_id, actor, key)
         return _finish_denied(db, org_id, row, tool_name, actor, "unknown tool")
 
     # 2. schema validation, before anything runs
@@ -150,7 +207,7 @@ def execute(
         reason = f"invalid arguments: {e.message}"[:ERROR_CAP]
         row.error = redact_text(reason)
         if _insert_call(db, row) is None:
-            return _to_result(_existing(db, org_id, key))
+            return _replayed(db, org_id, actor, key)
         return _finish_denied(db, org_id, row, tool_name, actor, reason)
 
     # 3. policy
@@ -158,7 +215,7 @@ def execute(
     if not pol.enabled:
         row.error = "tool disabled by policy"
         if _insert_call(db, row) is None:
-            return _to_result(_existing(db, org_id, key))
+            return _replayed(db, org_id, actor, key)
         return _finish_denied(db, org_id, row, tool_name, actor, "tool disabled by policy")
 
     # 4. repo allowlist: org-scoped lookup by full_name; installation from the org's integration
@@ -171,19 +228,37 @@ def execute(
     if repo is None or integ is None:
         row.error = "repository is not connected to this organization"
         if _insert_call(db, row) is None:
-            return _to_result(_existing(db, org_id, key))
+            return _replayed(db, org_id, actor, key)
         return _finish_denied(db, org_id, row, tool_name, actor, row.error)
 
     row.repository_id = repo.id
     row.risk = pol.risk
+    if repo.access_status != "active":
+        row.error = f"repository access is {repo.access_status}"
+        if _insert_call(db, row) is None:
+            return _replayed(db, org_id, actor, key)
+        return _finish_denied(db, org_id, row, tool_name, actor, row.error)
+    row.args_sha256 = call_digest(tool_name, repo.full_name, integ.installation_id, safe_args)
 
     # 5. write (or approval-forced read): record and STOP. No handler is called here.
     if pol.requires_approval:
+        reason = None
+        if _open_count(db, org_id) >= get_settings().max_pending_per_org:
+            reason = "too many open write requests for this organization"
+        elif ctx.user_id is not None and (
+            _open_count(db, org_id, ctx.user_id) >= get_settings().max_pending_per_member
+        ):
+            reason = "too many open write requests for this member"
+        if reason:
+            row.error = reason
+            if _insert_call(db, row) is None:
+                return _replayed(db, org_id, actor, key)
+            return _finish_denied(db, org_id, row, tool_name, actor, reason)
         row.status = "pending_approval"
         row.expires_at = _now() + timedelta(seconds=get_settings().approval_ttl_seconds)
         row.error = None
         if _insert_call(db, row) is None:
-            return _to_result(_existing(db, org_id, key))
+            return _replayed(db, org_id, actor, key)
         audit.record(
             db, org_id, actor, "tool.pending_approval", tool_name,
             {"tool_call_id": str(row.id), "repo": repo.full_name, "risk": pol.risk,
@@ -195,7 +270,7 @@ def execute(
     # 6. read: run now
     row.status = "completed"
     if _insert_call(db, row) is None:
-        return _to_result(_existing(db, org_id, key))
+        return _replayed(db, org_id, actor, key)
     try:
         result = _run_read(db, org_id, t, repo, integ.installation_id, args)
         row.result = redact(result)
@@ -219,9 +294,13 @@ def _run_read(db, org_id, t, repo, installation_id: int, args: dict) -> dict:
     handler = github_tools.READ_HANDLERS.get(t.handler)
     if handler is None or t.risk != "read":
         raise RuntimeError("no read handler for tool")
+    # Repo + permission scoped read token (short-lived cache); never the installation-wide one.
+    read_token = (
+        mint_read_token(installation_id, repo.full_name, t.permissions) if t.permissions else None
+    )
     ctx = github_tools.HandlerContext(
         db=db, org_id=org_id, repo_id=repo.id, repo_full_name=repo.full_name,
-        installation_id=installation_id,
+        installation_id=installation_id, read_token=read_token,
     )
     return handler(ctx, args)
 
@@ -289,6 +368,22 @@ def execute_approved(
         integ = tenancy.get_integration(db, org_id, "github")
         if repo is None or integ is None or repo.full_name != row.args.get("repo"):
             raise RuntimeError("repository no longer connected to this organization")
+        # B1: the stored call must still be exactly what was requested AND what was approved.
+        expected = call_digest(row.tool, repo.full_name, integ.installation_id, row.args)
+        if not (digests_equal(row.args_sha256, expected)
+                and digests_equal(approval.args_sha256, expected)):
+            raise _Refused("integrity check failed: call differs from what was approved",
+                           "tool.integrity_failed")
+        # B3: access may have been lost since the request; write coverage is checked live.
+        if repo.access_status != "active":
+            raise _Refused(f"repository access is {repo.access_status}")
+        if t.risk != "read":
+            try:
+                covered = repo_covered(get_github_client(integ.installation_id), repo)
+            except Exception:  # noqa: BLE001 - cannot prove coverage: fail closed
+                raise _Refused("could not verify installation coverage; not executed") from None
+            if not covered:
+                raise _Refused("repository is no longer covered by the installation")
         if t.risk == "read":
             result = _run_read(db, org_id, t, repo, integ.installation_id, row.args)
         else:
@@ -305,10 +400,11 @@ def execute_approved(
         row = db.get(ToolCall, tool_call_id, populate_existing=True)
         row.status = "failed"
         row.error = redact_exception(e, ERROR_CAP)
-        action, meta = "tool.failed", {"tool_call_id": str(row.id), "error": row.error}
-    finally:
-        token = None  # noqa: F841 - drop the only reference
+        action = e.action if isinstance(e, _Refused) else "tool.failed"
+        meta = {"tool_call_id": str(row.id), "error": row.error}
     row.executed_at = _now()
     audit.record(db, org_id, actor, action, row.tool, meta)
     db.commit()
+    release_token(token)  # the one-shot token is spent; only now stop scrubbing it
+    token = None  # noqa: F841 - drop the only reference
     return _to_result(row)

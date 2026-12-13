@@ -360,9 +360,9 @@ def test_approve_retries_a_call_stuck_in_approved_exactly_once(gw):
     r = gateway.execute(gw.db, gw.org.id, "post_pr_comment",
                         {"repo": "acme/app", "number": 1, "body": "hi"})
     c = gw.c(gw.owner)
-    gw.db.add(Approval(org_id=gw.org.id, tool_call_id=r.tool_call_id, decided_by=gw.owner.id,
-                       decision="approve"))
     row = gw.db.get(ToolCall, r.tool_call_id)
+    gw.db.add(Approval(org_id=gw.org.id, tool_call_id=r.tool_call_id, decided_by=gw.owner.id,
+                       decision="approve", args_sha256=row.args_sha256))
     row.status = "approved"
     gw.db.commit()
     assert github_tools.FAKE_WRITER_CALLS == []

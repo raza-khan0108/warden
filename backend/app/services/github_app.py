@@ -17,6 +17,8 @@ import httpx
 import jwt
 
 from app.config import get_settings
+from app.mcp.redact import register_secret
+from app.safety import fakes_allowed
 
 FIXTURE_DIR = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "github"
 _API_VERSION = "2022-11-28"
@@ -105,7 +107,7 @@ class HttpGitHubAppClient:
 
 
 def get_github_app_client() -> GitHubAppClient:
-    if get_settings().env == "test":
+    if fakes_allowed():
         return FakeGitHubAppClient()
     return HttpGitHubAppClient()
 
@@ -153,8 +155,12 @@ class HttpGitHubClient:
         *,
         clock: Callable[[], float] = time.time,
         transport: httpx.BaseTransport | None = None,
+        token: str | None = None,
     ):
         self.installation_id = installation_id
+        # A repo+permission scoped token minted by the gateway (app.mcp.token_mint). When set it
+        # is used for every request instead of the installation-wide cached token.
+        self._scoped_token = token
         self._clock = clock
         self._transport = transport
         self._base = get_settings().github_api_url.rstrip("/")
@@ -166,6 +172,10 @@ class HttpGitHubClient:
 
     # -- token
     def _installation_token(self) -> str:
+        # RESIDUAL RISK: ingestion/sync/viewer still use the installation-wide token (needs the
+        # installation's full repo list). Only gateway READ tools pass a scoped `token=`.
+        if self._scoped_token:
+            return self._scoped_token
         now = self._clock()
         with _token_lock:
             cached = _token_cache.get(self.installation_id)
@@ -184,6 +194,7 @@ class HttpGitHubClient:
         token, expires_at = data["token"], _parse_ts(data["expires_at"])
         with _token_lock:
             _token_cache[self.installation_id] = (token, expires_at)
+        register_secret(token, max(60.0, expires_at - now + 60))
         return token
 
     # -- low level
@@ -390,6 +401,13 @@ class FakeGitHubClient:
     def list_installation_repos(self) -> list[dict]:
         return list(self.data.get("repos", []))
 
+    def list_covered_repos(self) -> list[dict]:
+        """What the installation covers, for the gateway's live coverage check. Test data that
+        does not mention "repos" means "everything is covered" (fake client only)."""
+        if "repos" not in self.data:
+            return [{"id": "*", "full_name": "*"}]
+        return list(self.data["repos"])
+
     def get_default_branch_sha(self, full_name: str, branch: str) -> str:
         try:
             return self.data["branches"][full_name][branch]
@@ -454,10 +472,10 @@ class FakeGitHubClient:
             raise GitHubError("POST", "/graphql", 404, "Not Found") from None
 
 
-def get_github_client(installation_id: int) -> GitHubClient:
-    if get_settings().env == "test":
-        return FakeGitHubClient(installation_id)
-    return HttpGitHubClient(installation_id)
+def get_github_client(installation_id: int, scoped_token: str | None = None) -> GitHubClient:
+    if fakes_allowed():
+        return FakeGitHubClient(installation_id)  # offline: scoped_token is irrelevant
+    return HttpGitHubClient(installation_id, token=scoped_token)
 
 
 def build_install_url(state: str) -> str | None:

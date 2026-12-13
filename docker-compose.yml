@@ -5,10 +5,13 @@ services:
       POSTGRES_USER: warden
       POSTGRES_PASSWORD: warden
       POSTGRES_DB: warden
+      WARDEN_APP_DB_PASSWORD: ${WARDEN_APP_DB_PASSWORD:?Set WARDEN_APP_DB_PASSWORD in .env (runtime DB role password)}
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      # Fresh volumes only: creates the runtime role. Existing volumes use migration 0012.
+      - ./docker/db-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U warden -d warden"]
       interval: 5s
@@ -42,6 +45,10 @@ services:
     ports:
       - "8000:8000"
     environment:
+      # Runtime connects as the least-privilege role; migrations use the owner URL.
+      DATABASE_URL: postgresql+psycopg://warden_app:${WARDEN_APP_DB_PASSWORD:?Set WARDEN_APP_DB_PASSWORD in .env (runtime DB role password)}@db:5432/warden
+      OWNER_DATABASE_URL: postgresql+psycopg://warden:warden@db:5432/warden
+      WARDEN_APP_DB_PASSWORD: ${WARDEN_APP_DB_PASSWORD:?Set WARDEN_APP_DB_PASSWORD in .env (runtime DB role password)}
       FASTEMBED_CACHE_PATH: /models
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
@@ -65,8 +72,32 @@ services:
       # fastembed model cache (persisted so the local embedding model downloads once).
       - fastembed_cache:/models
     environment:
+      # Runtime connects as the least-privilege role; migrations use the owner URL.
+      DATABASE_URL: postgresql+psycopg://warden_app:${WARDEN_APP_DB_PASSWORD:?Set WARDEN_APP_DB_PASSWORD in .env (runtime DB role password)}@db:5432/warden
+      OWNER_DATABASE_URL: postgresql+psycopg://warden:warden@db:5432/warden
+      WARDEN_APP_DB_PASSWORD: ${WARDEN_APP_DB_PASSWORD:?Set WARDEN_APP_DB_PASSWORD in .env (runtime DB role password)}
       FASTEMBED_CACHE_PATH: /models
     command: celery -A app.workers.celery_app worker --loglevel=info --concurrency=1
+
+  # One-off migrations as the OWNER role: `docker compose run --rm migrate`
+  # (also creates the runtime role/grants on an existing volume via migration 0012).
+  migrate:
+    build:
+      context: ./backend
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    profiles: ["tools"]
+    env_file: .env
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    environment:
+      DATABASE_URL: postgresql+psycopg://warden:warden@db:5432/warden
+      OWNER_DATABASE_URL: postgresql+psycopg://warden:warden@db:5432/warden
+      WARDEN_APP_DB_PASSWORD: ${WARDEN_APP_DB_PASSWORD:?Set WARDEN_APP_DB_PASSWORD in .env (runtime DB role password)}
+    command: alembic upgrade head
 
   frontend:
     build: ./frontend

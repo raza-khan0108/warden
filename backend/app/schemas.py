@@ -96,6 +96,11 @@ class RepoOut(BaseModel):
     default_branch: str
     index_status: str = Field(description="pending | indexing | ready | failed")
     last_indexed_sha: str | None = None
+    access_status: str = Field(
+        default="active",
+        description="active | suspended | revoked | removed: whether GitHub still grants access; "
+        "non-active repos keep their documents but cannot be indexed or acted on",
+    )
     is_private: bool = Field(
         description="Private repos are never sent to providers that may train on data"
     )

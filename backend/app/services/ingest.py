@@ -52,6 +52,14 @@ def _get_repo(db: Session, org_id: uuid.UUID, repository_id: uuid.UUID) -> Repos
     return repo
 
 
+def _require_active(repo: Repository) -> None:
+    if repo.access_status != "active":
+        raise IngestError(
+            f"repository access is {repo.access_status}; reinstall or re-grant the GitHub App "
+            "to resume indexing"
+        )
+
+
 def _client_for(db: Session, org_id: uuid.UUID) -> GitHubClient:
     inst = db.scalar(
         select(Integration.installation_id).where(
@@ -263,6 +271,7 @@ def ingest_repo(
     if kind not in ("full", "incremental"):
         raise IngestError(f"unsupported ingest kind {kind!r}")
     repo = _get_repo(db, org_id, repository_id)
+    _require_active(repo)
     _set_status(db, org_id, repo, "indexing")
     try:
         client = client or _client_for(db, org_id)
@@ -460,6 +469,7 @@ def ingest_issues_prs(
     client: GitHubClient | None = None,
 ) -> dict[str, Any]:
     repo = _get_repo(db, org_id, repository_id)
+    _require_active(repo)
     client = client or _client_for(db, org_id)
     embedder = embedder or get_embedder()
     stale = _stale_document_ids(db, org_id, repo.id, embedder)

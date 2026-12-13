@@ -10,6 +10,15 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "postgresql+psycopg://warden:warden@db:5432/warden"
+    # Migrations/DDL run as the owner role; the app runtime uses database_url (least privilege).
+    owner_database_url: str = ""  # env OWNER_DATABASE_URL; empty falls back to database_url
+    app_db_user: str = Field(
+        default="warden_app", validation_alias=AliasChoices("WARDEN_APP_DB_USER")
+    )
+    # Empty = no runtime role is created by migration 0012.
+    app_db_password: str = Field(
+        default="", validation_alias=AliasChoices("WARDEN_APP_DB_PASSWORD")
+    )
     redis_url: str = "redis://redis:6379/0"
 
     github_app_id: str = ""
@@ -106,6 +115,14 @@ class Settings(BaseSettings):
     agent_max_steps: int = 8  # LLM calls per agent run; hitting it fails the run
     agent_max_writes: int = 3  # write requests per run; hitting it fails the run
     env: str = "development"
+    # Fake GitHub writer/token/client are allowed only when ENV=test AND this is "1" AND the
+    # database name ends in _test (see app/safety.py). Never set it outside the test suite.
+    allow_fake_writes: str = Field(
+        default="", validation_alias=AliasChoices("WARDEN_ALLOW_FAKE_WRITES")
+    )
+    max_pending_per_member: int = 5  # open write requests (pending/approved/executing) per user
+    max_pending_per_org: int = 20  # ... per organization
+    read_token_ttl_seconds: int = 60  # cache lifetime of repo+permission scoped READ tokens
     frontend_url: str = "http://localhost:3000"
 
 

@@ -37,7 +37,11 @@ def _repo_id(payload: dict[str, Any]) -> int:
 def _connected_repos(db: Session, github_repo_id: int) -> list[Repository]:
     # Documented global lookup: the same GitHub repo may be connected in several orgs.
     return list(
-        db.scalars(select(Repository).where(Repository.github_repo_id == github_repo_id))
+        db.scalars(
+            select(Repository).where(
+                Repository.github_repo_id == github_repo_id, Repository.access_status == "active"
+            )
+        )
     )
 
 

@@ -371,6 +371,24 @@ It uses the fake LLM, fake writer, test DB, no network.
   (`node shoot.mjs <url> <out.png> [none|empty|many] [w] [h] [stepsJSON] [postStatus]`).
 - Windows: Git Bash has `openssl`, PowerShell does not.
 
+## Pre-Week-5 clearance: Phase B (security hardening)
+- **Approval bound to args:** SHA-256 of (tool, repo, installation, args) stored at request, copied at approval,
+  recomputed at execute. Mismatch or NULL fails closed (`tool.integrity_failed`). Migration 0011.
+- **DB roles:** runtime connects as non-superuser `warden_app` (SELECT/INSERT only on `audit_logs`, triggers
+  `ENABLE ALWAYS`); migrations run as owner via `docker compose run --rm -T migrate`. Migration 0012.
+  `WARDEN_APP_DB_PASSWORD` must be set in `.env` (compose fails loudly if not).
+- **Installation reconcile:** `installation`, `installation_repositories`, `repository` webhooks set
+  `repositories.access_status`; non-active repos are denied, and writes re-check live coverage.
+  You must subscribe the App to the **Repository** event for rename/transfer.
+- **Caps, audit, boot guard:** 5 pending per member, 20 per org; replay/denied audit rows; fake writes need
+  `ENV=test` + `WARDEN_ALLOW_FAKE_WRITES=1` + a `*_test` DB. CI DB is `warden_test`.
+- **AST write-boundary test, scoped read tokens (60 s cache), redaction of encoded secrets + log filter.**
+- **Live write verified (A4):** one real comment on PR #2 of `raza-khan0108/warden` through the gateway, approved
+  via the API; exactly one on GitHub, second approve reposted nothing, no token in rows. The first attempt was
+  correctly refused because the App installation covered only `leetcode`; `warden` was then added to the install.
+  Script: `backend/scripts/live_github_comment.py` (needs `RUN_LIVE_GITHUB_TEST=1`). The comment is left for the owner to delete.
+- Tests: 978 pass, 1 skipped; ruff clean on app/tests/scripts.
+
 ## Working agreements (from this project's sessions)
 - Plan mode first for anything touching the data model, auth/tenancy, or MCP gateway; wait for approval.
 - Delegate to the subagents in `.claude/agents/`, then route through `test-agent` before calling

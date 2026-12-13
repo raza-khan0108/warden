@@ -40,6 +40,19 @@ def get_repo(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID) -> Repository:
     return repo
 
 
+def ensure_active(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID) -> None:
+    """Refuse work on a repo GitHub no longer grants access to (org-scoped; missing -> no-op)."""
+    status = db.scalar(
+        select(Repository.access_status).where(
+            Repository.id == repo_id, Repository.org_id == org_id
+        )
+    )
+    if status is not None and status != "active":
+        raise RepoError(
+            409, f"Repository access is {status}; reinstall or re-grant the GitHub App to resume"
+        )
+
+
 def client_for_org(db: Session, org_id: uuid.UUID) -> GitHubClient:
     integ = tenancy.get_integration(db, org_id, "github")
     if integ is None:
@@ -72,6 +85,7 @@ def list_github_repos(db: Session, org_id: uuid.UUID) -> list[dict[str, Any]]:
 def enqueue(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, kind: str,
              payload: dict[str, Any] | None = None) -> IngestionJob:
     """enqueue_job, but a broker failure must not leave a forever-queued job behind."""
+    ensure_active(db, org_id, repo_id)
     try:
         return enqueue_job(db, org_id, repo_id, kind, payload)
     except LookupError:
@@ -218,6 +232,7 @@ def list_repos(db: Session, org_id: uuid.UUID) -> list[dict[str, Any]]:
             "id": r.id, "github_repo_id": r.github_repo_id, "full_name": r.full_name,
             "default_branch": r.default_branch, "index_status": r.index_status,
             "last_indexed_sha": r.last_indexed_sha, "is_private": r.is_private,
+            "access_status": r.access_status,
             "document_count": doc_counts.get(r.id, 0), "chunk_count": chunk_counts.get(r.id, 0),
             "last_job": last_jobs.get(r.id), "created_at": r.created_at,
         }

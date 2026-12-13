@@ -4,6 +4,13 @@ from celery import Celery
 from celery.signals import worker_ready
 
 from app.config import get_settings
+from app.mcp.redact import install_log_redaction, register_configured_secrets
+from app.safety import assert_boot_safe
+
+# Runs at import, i.e. at worker start (and API start via task imports): fail before consuming.
+assert_boot_safe()
+register_configured_secrets()
+install_log_redaction()
 
 _settings = get_settings()
 celery_app = Celery("warden", broker=_settings.redis_url, include=["app.workers.tasks"])

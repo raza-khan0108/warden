@@ -2,6 +2,7 @@ import os
 
 # Must be set before app modules import (settings are cached, engine built at import).
 os.environ["ENV"] = "test"
+os.environ["WARDEN_ALLOW_FAKE_WRITES"] = "1"  # see app/safety.py; tests only
 os.environ.setdefault(
     "DATABASE_URL", "postgresql+psycopg://warden:warden@localhost:5432/warden"
 )
@@ -9,11 +10,15 @@ os.environ.setdefault(
 # The `db` fixture truncates every table (audit_logs included, trigger disabled). Refuse to run
 # against anything that is not a *_test database, e.g. when DATABASE_URL was forgotten.
 _db_name = os.environ["DATABASE_URL"].rsplit("/", 1)[-1].split("?")[0]
-if not _db_name.endswith("_test") and not os.environ.get("CI"):  # CI's DB is throwaway
+if not _db_name.endswith("_test"):
     raise RuntimeError(
         f"Refusing to run tests against database {_db_name!r}: set DATABASE_URL to a *_test "
         "database (see docs/progress.md, Dev environment notes)."
     )
+# Tests use their own runtime role so they never touch the dev `warden_app` role/password.
+# Set before migrations run (0012 reads these).
+os.environ["WARDEN_APP_DB_USER"] = "warden_app_test"
+os.environ["WARDEN_APP_DB_PASSWORD"] = "test-only-app-password"
 os.environ["SECRET_KEY"] = "test-secret"
 os.environ["GITHUB_WEBHOOK_SECRET"] = "whsec-test"
 os.environ["GITHUB_APP_SLUG"] = "warden-test"
@@ -64,7 +69,7 @@ def db(migrated) -> Session:
         # audit_logs is append-only (triggers); lift the truncate guard only for this reset.
         conn.execute(text("ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_no_truncate"))
         conn.execute(text(f"TRUNCATE {TABLES}, audit_logs RESTART IDENTITY CASCADE"))
-        conn.execute(text("ALTER TABLE audit_logs ENABLE TRIGGER audit_logs_no_truncate"))
+        conn.execute(text("ALTER TABLE audit_logs ENABLE ALWAYS TRIGGER audit_logs_no_truncate"))
     session = SessionLocal()
     try:
         yield session

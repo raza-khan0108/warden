@@ -27,6 +27,7 @@ class Approval(IdMixin, Base):
     )
     decision: Mapped[str]
     reason: Mapped[str | None] = mapped_column(Text)
+    args_sha256: Mapped[str | None] = mapped_column(Text)
     decided_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
