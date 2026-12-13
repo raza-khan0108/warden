@@ -35,10 +35,52 @@ Message = dict[str, str]  # {"role": "user"|"assistant", "content": str}
 class LLMError(RuntimeError):
     """LLM call failed. `kind` is a coarse category; `retryable` hints the caller may retry."""
 
-    def __init__(self, message: str, kind: str = "error", retryable: bool = False):
+    def __init__(
+        self,
+        message: str,
+        kind: str = "error",
+        retryable: bool = False,
+        retry_after: float | None = None,
+    ):
         super().__init__(message)
         self.kind = kind
         self.retryable = retryable
+        self.retry_after = retry_after  # seconds, from a Retry-After header when present
+
+
+DATA_POLICIES = ("local", "paid_no_training", "public_only")
+PRIVATE_OK_POLICIES = frozenset({"local", "paid_no_training"})
+
+
+@dataclass(frozen=True)
+class ProviderSpec:
+    """Static facts about a provider. 0 on a limit means unlimited / not set."""
+
+    name: str  # provider id used in LLM_CHAIN: ollama | groq | gemini | anthropic | fake
+    model: str
+    data_policy: str = "public_only"  # local | paid_no_training | public_only
+    rpm: int = 0
+    tpm: int = 0
+    rpd: int = 0
+    max_request_tokens: int = 0
+
+
+def estimate_tokens(text: str) -> int:
+    """Conservative (over-)estimate without a tokenizer or network: ~3 chars per token."""
+    return -(-len(text) // 3)
+
+
+def parse_retry_after(value: Any) -> float | None:
+    """Seconds from a Retry-After header value; HTTP-date form is ignored. Capped at 1 hour."""
+    try:
+        secs = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return min(max(secs, 0.0), 3600.0)
+
+
+def _setting(name: str, default: Any) -> Any:
+    return getattr(get_settings(), name, default)
 
 
 @dataclass(frozen=True)
@@ -100,6 +142,22 @@ class AnthropicProvider:
     def name(self) -> str:
         return self._model
 
+    @property
+    def spec(self) -> ProviderSpec:
+        return ProviderSpec(
+            "anthropic",
+            self._model,
+            _setting("anthropic_data_policy", "paid_no_training"),
+            _setting("anthropic_rpm", 0),
+            _setting("anthropic_tpm", 0),
+            _setting("anthropic_rpd", 0),
+            _setting("anthropic_max_request_tokens", 0),
+        )
+
+    @property
+    def configured(self) -> bool:
+        return True  # constructed only with a key (or an injected client)
+
     def stream(
         self, system: str, messages: list[Message], max_tokens: int = 1024
     ) -> Iterator[LLMEvent]:
@@ -133,7 +191,9 @@ def _map_error(exc: BaseException) -> LLMError:
     if status in (401, 403) or cls in ("AuthenticationError", "PermissionDeniedError"):
         return LLMError("LLM authentication failed", "auth")
     if status == 429 or cls == "RateLimitError":
-        return LLMError("LLM rate limited", "rate_limit", retryable=True)
+        headers = getattr(getattr(exc, "response", None), "headers", None)
+        ra = parse_retry_after(headers.get("retry-after")) if headers is not None else None
+        return LLMError("LLM rate limited", "rate_limit", retryable=True, retry_after=ra)
     if cls in ("APITimeoutError", "APIConnectionError"):
         return LLMError("LLM connection failed", "connection", retryable=True)
     if isinstance(status, int) and status >= 500:
@@ -212,6 +272,14 @@ class FakeLLM:
     def name(self) -> str:
         return "fake-llm"
 
+    @property
+    def spec(self) -> ProviderSpec:
+        return ProviderSpec("fake", "fake-llm", _setting("fake_data_policy", "local"))
+
+    @property
+    def configured(self) -> bool:
+        return True
+
     def _answer(self, messages: list[Message]) -> str:
         last = messages[-1]["content"] if messages else ""
         sources = parse_sources(last)
@@ -244,7 +312,16 @@ class FakeLLM:
 
 
 def get_llm() -> LLMProvider:
+    """ENV=test: fake only (tests inject their own). LLM_CHAIN set: the failover router.
+    Otherwise anthropic if a key is set, else fake."""
     s = get_settings()
-    if s.anthropic_api_key and s.env != "test":
+    if s.env == "test":
+        return FakeLLM()
+    chain = (getattr(s, "llm_chain", "") or "").strip()
+    if chain:
+        from app.services.llm_router import build_router
+
+        return build_router(chain)
+    if s.anthropic_api_key:
         return AnthropicProvider()
     return FakeLLM()

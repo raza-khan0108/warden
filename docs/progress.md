@@ -168,6 +168,74 @@ SegmentedControl, Button, TextField, Dialog, CreateOrgDialog). Pages: `/` (landi
 - Small sample, one embedder. A real LLM can still say "not enough information" for borderline cases, since the system
   prompt tells it to. Script used: a throwaway in the container; fold it into `app/evals/` if you want it repeatable.
 
+## Pre-Week-4 hardening (2026-12-13, uncommitted)
+**Indexing, same input (`git archive HEAD`, 1234 chunks, local jina, CPU), `python -m app.evals.profile_ingest`:**
+| Scenario | Before | After |
+|---|---|---|
+| Full index, embed phase | 331.3 s | 243.3 s |
+| Full index, total | 335.1 s (3.68 chunks/s) | 247.0 s (5.00 chunks/s) |
+| Re-index, same commit | 0.11 s | 0.06 s |
+| Re-index after editing one file | not measured before | 0.17 s total, 1 of 8 chunks embedded |
+- Embedding was 99% of the time; parse and DB writes are noise. Full index is ~26% faster (0.27 to 0.20 s per
+  chunk) from length-sorted batches, batch size 8 (beat 16/32 in the agent's tests), a 4000-char input cap and
+  thread settings. Chunk count (1234) and ignored files (7) were identical before and after, so the new
+  generated/vendored skip rules removed nothing on this repo; they help on repos with protobuf, snapshots, etc.
+  **Caveat:** the baseline ran while other agents were running tests on the same CPU, so part of the 26% may be
+  less contention. Re-run `profile_ingest` on an idle machine before quoting it.
+- The big win is **chunk reuse** (`chunks.content_hash`, migration 0008): editing one file re-embedded 1 of 8
+  chunks and took 0.17 s. Existing rows have NULL hash, so each document is re-embedded once the next time its
+  file changes (no backfill on purpose).
+- Still CPU-bound: a first index of a new repo takes minutes, not seconds. HNSW already existed (0003/0005,
+  confirmed in the live schema), so nothing was added there.
+- `stats["timings"]` is stored on every job. Profile input is a git archive, so it needs no GitHub.
+
+**LLM router** (`services/llm_providers.py`, `llm_limits.py`, `llm_router.py`; chat wired in `services/chat.py`):
+- `LLM_CHAIN=ollama,groq,gemini,anthropic,fake` (ordered, config only). Empty = anthropic if keyed, else fake.
+  `ENV=test` is always fake.
+- Failover on 429/5xx/connection/auth only **before the first token**; a mid-stream failure ends the stream.
+  429 honours Retry-After (default cooldown `LLM_DEFAULT_COOLDOWN_SECONDS`). Per-provider RPM/TPM/RPD
+  counters (Redis fixed windows, in-memory fallback), circuit breaker (in-process only).
+- Context budget per provider (chars/3 estimate): drops lowest-ranked sources first, then history; citations are
+  validated against what was actually sent.
+- **Privacy gate:** `repositories.is_private` (default true, migration 0009; synced from GitHub on connect and on
+  UI re-index; owner can force private via `PATCH /orgs/{org}/repos/{id}`, cannot mark a GitHub-private repo
+  public). A request touching any private (or unknown) repo may only use providers whose data policy is `local` or
+  `paid_no_training`. Defaults: ollama/fake local, anthropic paid_no_training, **groq and gemini public_only**
+  (override with `<P>_DATA_POLICY`). No eligible provider = explicit `no_provider` error. Note a private repo
+  falling through to `fake` gives extractive text, not a real answer: run Ollama for private code.
+- Privacy is **sticky per conversation**: repos cited earlier in a conversation (and its repo scope) count as
+  touched, so a public-only follow-up cannot carry private history to Groq/Gemini. Langfuse generation input is
+  omitted for private requests (the user question is still traced; `trace` input `{"message"}` is not redacted).
+- Response cache (`llm_cache`, key = org + question + history + sent chunk text hashes + chain + prompt version)
+  and per-org daily token budget (`ORG_DAILY_TOKEN_BUDGET`, 0 = off, HTTP 429 `token_budget_exceeded`).
+  Budget is checked at request start, so concurrent requests can overshoot slightly.
+- Tests: 477 backend pass offline (45 in `test_llm_router.py`, 11 in `test_llm_privacy.py`), ruff clean.
+  Covered: 429 failover, Retry-After, breaker, RPM/TPM/RPD, 8K trimming, private repo refuses groq/gemini,
+  missing repo id counts private, cache invalidation, budget, org isolation, no key/request text in errors.
+
+**NOT verified live (do before relying on it):** Groq, Gemini and Ollama were never called. The default model
+ids (`openai/gpt-oss-120b`, `gemini-3.8-flash`, Ollama `qwen2.5-coder:7b`) and the Gemini limits are guesses from
+a free-tier reference list: confirm each with one real call and check AI Studio / Groq console limits. Redis
+counters were only tested in memory. Streaming usage (`stream_options.include_usage`) may be ignored by some servers
+(falls back to an estimate). The chat UI does not yet show the budget or no-provider errors nicely. Webhook or
+worker-started full re-indexes do not refresh `github_private`; only the UI trigger does.
+
+### How to scale (moving off free tiers)
+1. **Paid LLM:** set `ANTHROPIC_API_KEY` (or point an OpenAI-compatible entry at a paid plan), put it first in
+   `LLM_CHAIN`, and set its `<P>_DATA_POLICY=paid_no_training` only after reading that vendor's terms. Raise
+   `<P>_RPM/_TPM/_RPD/_MAX_REQUEST_TOKENS` to your plan's limits: they are env-only, no code change.
+2. **Keep free providers as overflow**, after the paid one, for public repos only (the privacy gate already
+   prevents them from seeing private code).
+3. **Cost control:** set `ORG_DAILY_TOKEN_BUDGET`; the cache already makes repeated questions free.
+4. **Redis is shared by backend and worker** for limits; breaker state and cooldowns are per process, so with
+   several API replicas each trips on its own. Move them to Redis if you run many replicas.
+5. **Embeddings:** local CPU is free but slow (~5 chunks/s). A hosted embedder or a GPU worker is the next step;
+   switching model means re-embedding everything, and a new dimension needs a `chunks.embedding` migration
+   (currently vector(768)) and a re-run of the weak-retrieval calibration.
+6. **Worker:** keep `--concurrency=1` per worker on small machines (a higher setting was OOM-killed); scale by
+   adding worker containers, not threads.
+7. **Infra:** Postgres+pgvector and Redis move to managed services; AWS path is still undecided (see CLAUDE.md).
+
 ## Next / open
 - Add `line_range` to some eval cases. Re-run the calibration (below) if the embedding model changes.
 - Add `ANTHROPIC_API_KEY` (and Langfuse keys) to `.env` to test real answers and traces: the Anthropic and

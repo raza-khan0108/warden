@@ -326,9 +326,11 @@ class CountingEmbedder(FakeEmbedder):
     def __init__(self):
         super().__init__()
         self.calls = []
+        self.texts: list[str] = []
 
     def embed(self, texts, input_type="document"):
         self.calls.append(len(texts))
+        self.texts.extend(texts)
         return super().embed(texts, input_type)
 
 
@@ -375,3 +377,46 @@ def test_reembeds_after_migration_style_reset(db, setup):
     assert chunks and all(c.embedding is not None and c.embedding_model == "fake-hash-768"
                           for c in chunks)
     assert {d.path: d.version for d in db.scalars(docs_q)} == versions
+
+
+def test_only_changed_chunks_are_embedded(db, setup):
+    org, repo = setup
+    install(sha1=BASE)
+    emb = CountingEmbedder()
+    s1 = ingest_repo(db, org.id, repo.id, embedder=emb)
+    assert s1["chunks_embedded"] == 5 and s1["chunks_reused"] == 0
+    assert set(s1["timings"]) == {"fetch", "parse", "embed", "db", "total"}
+    new = dict(BASE, **{"src/a.py": PY + "\n\ndef gamma():\n    return 3\n"})
+    install(sha1=BASE, sha2=new)
+    emb.texts.clear()
+    s2 = ingest_repo(db, org.id, repo.id, sha="sha2", embedder=emb)
+    # a.py changed: alpha/beta/imports reused, only gamma embedded
+    assert s2["chunks_embedded"] == 1 and s2["chunks_reused"] == 3
+    assert len(emb.texts) == 1 and "gamma" in emb.texts[0]
+    hashes = list(db.scalars(select(Chunk.content_hash).where(Chunk.org_id == org.id)))
+    assert all(hashes) and len(hashes) == 6
+
+
+def test_legacy_null_hash_chunks_are_reembedded_once(db, setup):
+    org, repo = setup
+    install(sha1=BASE)
+    ingest_repo(db, org.id, repo.id)
+    db.execute(Chunk.__table__.update().where(Chunk.org_id == org.id).values(content_hash=None))
+    db.commit()
+    new = dict(BASE, **{"README.md": "# Hi\n\nchanged\n"})
+    install(sha2=new)
+    emb = CountingEmbedder()
+    stats = ingest_repo(db, org.id, repo.id, sha="sha2", embedder=emb)
+    assert stats["chunks_embedded"] == 1  # only the changed doc is touched
+    assert all(db.scalars(select(Chunk.content_hash).where(Chunk.document_id.in_(
+        select(Document.id).where(Document.path == "README.md", Document.org_id == org.id)))))
+
+
+def test_reuse_is_scoped_to_org(db, make_user, make_org, make_repo):
+    o1, o2 = make_org(make_user()), make_org(make_user())
+    r1, r2 = make_repo(o1), make_repo(o2)
+    install(sha1=BASE)
+    ingest_repo(db, o1.id, r1.id)
+    emb = CountingEmbedder()
+    stats = ingest_repo(db, o2.id, r2.id, embedder=emb)
+    assert stats["chunks_reused"] == 0 and stats["chunks_embedded"] == 5

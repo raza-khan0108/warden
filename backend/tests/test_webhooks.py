@@ -247,3 +247,14 @@ def test_issue_event_payload_matches_worker_keys(db, world, client):
     p = {"action": "opened", "issue": {"number": 9}, "repository": {"id": repo.github_repo_id}}
     _post(client, p, "issues")
     assert isinstance(jobs(db)[0].payload["numbers"], list)
+
+
+def test_indexable_with_new_skip_rules():
+    # webhook path calls should_skip(path, 0): name and dir rules apply, header rule cannot
+    from app.services.webhook_events import _indexable
+
+    assert _indexable("src/app.py") and _indexable("docs/architecture.md")
+    assert _indexable("src/generator.py") and _indexable("package.json")
+    for p in ("api/foo_pb2.py", "pkg/x.pb.go", "types/index.d.ts", "docs/ui-reference/a.html",
+              "tests/fixtures/x.py", "tests/__snapshots__/a.snap"):
+        assert not _indexable(p)

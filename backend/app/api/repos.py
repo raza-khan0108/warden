@@ -16,6 +16,7 @@ from app.schemas import (
     RepoConnect,
     RepoConnectOut,
     RepoOut,
+    RepoPrivacyUpdate,
 )
 from app.services import repos as svc
 
@@ -64,6 +65,23 @@ def list_repos(ctx: OrgContext = Depends(org_context), db: Session = Depends(get
     """Owner or member. Includes index status, last indexed sha, latest job summary and
     document/chunk counts."""
     return svc.list_repos(db, ctx.org_id)
+
+
+@router.patch(
+    "/orgs/{org_id}/repos/{repo_id}",
+    response_model=RepoOut,
+    summary="Set a repository's privacy flag",
+)
+def update_repo(
+    repo_id: uuid.UUID,
+    body: RepoPrivacyUpdate,
+    ctx: OrgContext = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    """Owner only. `is_private=true` is always allowed. `is_private=false` is rejected with
+    409 if GitHub reports the repository private. 404 if the repo is not in this org."""
+    _guard(svc.set_privacy, db, ctx.org_id, repo_id, body.is_private)
+    return svc.repo_view(db, ctx.org_id, repo_id)
 
 
 @router.post(

@@ -76,6 +76,17 @@ services:
       - "3000:3000"
     command: npm run dev
 
+  # Optional local LLM: `docker compose --profile llm up ollama`. No model is pulled
+  # automatically; run `docker compose exec ollama ollama pull <OLLAMA_MODEL>` yourself.
+  ollama:
+    image: ollama/ollama
+    profiles: ["llm"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+
 volumes:
   pgdata:
   fastembed_cache:
+  ollama_models:

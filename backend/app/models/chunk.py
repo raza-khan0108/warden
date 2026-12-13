@@ -2,7 +2,7 @@ import uuid
 from typing import Any
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Computed, ForeignKey, Index, Text
+from sqlalchemy import Computed, ForeignKey, Index, String, Text
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
@@ -17,6 +17,7 @@ class Chunk(IdMixin, TimestampMixin, Base):
     __table_args__ = (
         Index("ix_chunks_org_id", "org_id"),
         Index("ix_chunks_document_id", "document_id"),
+        Index("ix_chunks_org_content_hash", "org_id", "content_hash"),
         Index("ix_chunks_tsv", "tsv", postgresql_using="gin"),
         Index(
             "ix_chunks_embedding_hnsw",
@@ -39,6 +40,8 @@ class Chunk(IdMixin, TimestampMixin, Base):
         nullable=True,
     )
     embedding_model: Mapped[str | None]
+    # sha256(embed input + embedding model); NULL on rows written before migration 0008
+    content_hash: Mapped[str | None] = mapped_column(String, nullable=True)
     meta: Mapped[dict[str, Any]] = mapped_column(
         "metadata", JSONB, default=dict, server_default=sql_text("'{}'::jsonb")
     )

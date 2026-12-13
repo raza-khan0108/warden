@@ -117,6 +117,8 @@ def connect_repo(db: Session, org_id: uuid.UUID, github_repo_id: int
     repo = Repository(
         org_id=org_id, github_repo_id=github_repo_id, full_name=match["full_name"],
         default_branch=match["default_branch"],
+        # Fail closed: GitHub's flag decides; the DB default (private) covers missing data.
+        is_private=bool(match["private"]), github_private=bool(match["private"]),
     )
     db.add(repo)
     try:
@@ -132,7 +134,45 @@ def trigger_ingest(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, kind: str
     repo = get_repo(db, org_id, repo_id)
     if has_active_job(db, org_id, repo.id):
         raise RepoError(409, "An ingestion job is already queued or running for this repository")
+    if kind == "full":
+        refresh_privacy(db, org_id, repo)
     return enqueue(db, org_id, repo.id, kind)
+
+
+def refresh_privacy(db: Session, org_id: uuid.UUID, repo: Repository) -> None:
+    """Best-effort sync of GitHub's `private` flag (one list call; failures are ignored).
+
+    GitHub private -> is_private forced True. GitHub public -> is_private is left as is, so an
+    owner's force-private survives and a repo that turned private never silently flips public.
+    """
+    try:
+        match = next(
+            (r for r in list_github_repos(db, org_id)
+             if r["github_repo_id"] == repo.github_repo_id), None,
+        )
+    except RepoError:
+        return
+    if match is None:
+        return
+    repo.github_private = bool(match["private"])
+    if repo.github_private:
+        repo.is_private = True
+    db.commit()
+
+
+def set_privacy(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, is_private: bool
+                ) -> Repository:
+    """Owner override. Private can always be forced on; a GitHub-private repo cannot be public."""
+    repo = get_repo(db, org_id, repo_id)
+    if not is_private and repo.github_private:
+        raise RepoError(
+            409,
+            "This repository is private on GitHub, so it cannot be marked public in Warden. "
+            "Make it public on GitHub and re-index first.",
+        )
+    repo.is_private = is_private
+    db.commit()
+    return repo
 
 
 def list_repos(db: Session, org_id: uuid.UUID) -> list[dict[str, Any]]:
@@ -175,7 +215,7 @@ def list_repos(db: Session, org_id: uuid.UUID) -> list[dict[str, Any]]:
         {
             "id": r.id, "github_repo_id": r.github_repo_id, "full_name": r.full_name,
             "default_branch": r.default_branch, "index_status": r.index_status,
-            "last_indexed_sha": r.last_indexed_sha,
+            "last_indexed_sha": r.last_indexed_sha, "is_private": r.is_private,
             "document_count": doc_counts.get(r.id, 0), "chunk_count": chunk_counts.get(r.id, 0),
             "last_job": last_jobs.get(r.id), "created_at": r.created_at,
         }

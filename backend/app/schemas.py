@@ -96,10 +96,19 @@ class RepoOut(BaseModel):
     default_branch: str
     index_status: str = Field(description="pending | indexing | ready | failed")
     last_indexed_sha: str | None = None
+    is_private: bool = Field(
+        description="Private repos are never sent to providers that may train on data"
+    )
     document_count: int
     chunk_count: int
     last_job: JobSummary | None = None
     created_at: datetime
+
+
+class RepoPrivacyUpdate(BaseModel):
+    is_private: bool = Field(
+        description="true always allowed; false rejected (409) if GitHub reports the repo private"
+    )
 
 
 class RepoConnectOut(BaseModel):

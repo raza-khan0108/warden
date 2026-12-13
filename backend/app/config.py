@@ -21,6 +21,51 @@ class Settings(BaseSettings):
 
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-sonnet-5-5"
+
+    # --- LLM router (see services/llm_router.py). Limits/policies come only from env. ---
+    llm_chain: str = ""  # e.g. "ollama,groq,fake"; empty = anthropic if key else fake
+    org_daily_token_budget: int = 0  # input+output tokens per org per UTC day; 0 = off
+    llm_cache_ttl_seconds: int = 86400
+    llm_breaker_failures: int = 3  # consecutive failures that open a provider's breaker
+    llm_breaker_open_seconds: int = 30
+    llm_default_cooldown_seconds: int = 30  # cooldown on 429 without Retry-After
+    llm_output_reserve_tokens: int = 1024
+    llm_timeout_seconds: float = 60.0
+    fake_data_policy: str = "local"
+    anthropic_data_policy: str = "paid_no_training"
+    anthropic_rpm: int = 0
+    anthropic_tpm: int = 0
+    anthropic_rpd: int = 0
+    anthropic_max_request_tokens: int = 0
+    ollama_base_url: str = "http://host.docker.internal:11434"
+    ollama_model: str = "qwen2.5-coder:7b"
+    ollama_data_policy: str = "local"
+    ollama_rpm: int = 0
+    ollama_tpm: int = 0
+    ollama_rpd: int = 0
+    ollama_max_request_tokens: int = 24000
+    # Unverified live: confirm these model ids/limits with one real call (check the provider
+    # console / AI Studio for current free-tier quotas).
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
+    groq_data_policy: str = "public_only"
+    groq_rpm: int = 30
+    groq_tpm: int = 8000
+    groq_rpd: int = 1000
+    groq_max_request_tokens: int = 8000
+    # gpt-oss spends output tokens on hidden reasoning; "low" cuts that (and the 8K TPM cost).
+    groq_reasoning_effort: str = "low"
+    # Max seconds to wait for any chunk before failing over; 0 = use llm_timeout_seconds.
+    groq_stall_timeout: float = 15.0
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.8-flash"
+    gemini_data_policy: str = "public_only"
+    gemini_rpm: int = 10
+    gemini_tpm: int = 250000
+    gemini_rpd: int = 250
+    gemini_max_request_tokens: int = 100000
+    gemini_reasoning_effort: str = ""  # "" = provider default; measured as not needed/unsafe
+    gemini_stall_timeout: float = 20.0
     voyage_api_key: str = ""
     embedding_provider: Literal["local", "voyage", "fake"] = "local"
     embedding_model: str = "jinaai/jina-embeddings-v2-base-code"  # local (fastembed) model id
@@ -32,6 +77,7 @@ class Settings(BaseSettings):
     voyage_rpm: int = 3  # requests/min cap (free tier without payment method); 0 = unlimited
     voyage_tpm: int = 10000  # tokens/min cap; 0 = unlimited
 
+    embedding_threads: int = 0  # onnx intra-op threads for the local embedder; 0 = all CPUs
     embedding_dim: int = 768  # must equal the chunks.embedding column dim
     ingest_max_file_bytes: int = 500_000
     ingest_max_retries: int = 3

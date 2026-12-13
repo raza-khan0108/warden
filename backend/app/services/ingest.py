@@ -10,11 +10,12 @@ import io
 import json
 import logging
 import tarfile
+import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -102,12 +103,19 @@ def _embed_input(path: str, c: chunking.Chunk) -> str:
     return f"{head}\n{c.text}"
 
 
+def chunk_hash(embed_input: str, model: str) -> str:
+    """Identity of a vector: same text + same model => same vector, so it can be reused."""
+    return sha256_hex(f"{model}\x00{embed_input}")
+
+
 class ChunkWriter:
     """Queues documents' chunks and flushes them with ONE embedder.embed call.
 
-    flush(): embed everything queued first (a provider failure raises before any row is
-    touched, so existing chunks stay intact; callers roll back), then for each document
-    delete its old chunks and insert the new ones. Always flush before db.commit.
+    flush(): work out which chunks already have a vector (same content_hash for this org and
+    these documents), embed only the rest in one call (a provider failure raises before any
+    row is touched, so existing chunks stay intact; callers roll back), then for each
+    document delete its old chunks and bulk-insert the new ones. Always flush before
+    db.commit.
     """
 
     def __init__(self, db: Session, org_id: uuid.UUID, embedder: Embedder):
@@ -115,6 +123,10 @@ class ChunkWriter:
         self.org_id = org_id
         self.embedder = embedder
         self._queue: list[tuple[Document, str, list[chunking.Chunk], dict[str, Any] | None]] = []
+        self.embed_seconds = 0.0
+        self.db_seconds = 0.0
+        self.chunks_embedded = 0
+        self.chunks_reused = 0
 
     def __len__(self) -> int:
         return len(self._queue)
@@ -124,33 +136,75 @@ class ChunkWriter:
         self._queue.append((doc, path, chunks, extra_meta))
         return len(chunks)
 
+    def _existing_vectors(self, doc_ids: list[uuid.UUID]) -> dict[str, Any]:
+        rows = self.db.execute(
+            select(Chunk.content_hash, Chunk.embedding).where(
+                Chunk.org_id == self.org_id,
+                Chunk.document_id.in_(doc_ids),
+                Chunk.embedding_model == self.embedder.name,
+                Chunk.content_hash.is_not(None),
+                Chunk.embedding.is_not(None),
+            )
+        )
+        return {h: v for h, v in rows}
+
     def flush(self) -> None:
         if not self._queue:
             return
-        texts = [_embed_input(path, c) for _, path, chunks, _ in self._queue for c in chunks]
-        vectors = self.embedder.embed(texts) if texts else []
-        if len(vectors) != len(texts):
-            raise RuntimeError("embedder returned wrong number of vectors")
-        vi = iter(vectors)
-        for doc, _path, chunks, extra_meta in self._queue:
+        t_db = time.perf_counter()
+        name = self.embedder.name
+        inputs = [
+            [_embed_input(path, c) for c in chunks] for _, path, chunks, _ in self._queue
+        ]
+        hashes = [[chunk_hash(t, name) for t in row] for row in inputs]
+        known = self._existing_vectors([doc.id for doc, *_ in self._queue])
+        todo: dict[str, str] = {}  # hash -> text, deduplicated, insertion ordered
+        for row_in, row_h in zip(inputs, hashes, strict=True):
+            for text, h in zip(row_in, row_h, strict=True):
+                if h not in known and h not in todo:
+                    todo[h] = text
+        self.db_seconds += time.perf_counter() - t_db
+        if todo:
+            t_embed = time.perf_counter()
+            try:
+                vectors = self.embedder.embed(list(todo.values()))
+            finally:
+                self.embed_seconds += time.perf_counter() - t_embed
+            if len(vectors) != len(todo):
+                raise RuntimeError("embedder returned wrong number of vectors")
+            fresh = dict(zip(todo.keys(), vectors, strict=True))
+        else:
+            fresh = {}
+        t_db = time.perf_counter()
+        total = sum(len(r) for r in hashes)
+        self.chunks_embedded += len(fresh)
+        self.chunks_reused += total - len(fresh)
+        for (doc, _path, chunks, extra_meta), row_h in zip(self._queue, hashes, strict=True):
             self.db.execute(
                 delete(Chunk).where(Chunk.org_id == self.org_id, Chunk.document_id == doc.id)
             )
-            for c in chunks:
-                self.db.add(
-                    Chunk(
-                        org_id=self.org_id,
-                        document_id=doc.id,
-                        text=c.text,
-                        symbol=c.symbol,
-                        start_line=c.start_line,
-                        end_line=c.end_line,
-                        embedding=next(vi),
-                        embedding_model=self.embedder.name,
-                        meta={**c.meta, **(extra_meta or {})},
-                    )
-                )
+            if not chunks:
+                continue
+            self.db.execute(
+                insert(Chunk),
+                [
+                    {
+                        "org_id": self.org_id,
+                        "document_id": doc.id,
+                        "text": c.text,
+                        "symbol": c.symbol,
+                        "start_line": c.start_line,
+                        "end_line": c.end_line,
+                        "embedding": fresh[h] if h in fresh else known[h],
+                        "embedding_model": name,
+                        "content_hash": h,
+                        "meta": {**c.meta, **(extra_meta or {})},
+                    }
+                    for c, h in zip(chunks, row_h, strict=True)
+                ],
+            )
         self._queue.clear()
+        self.db_seconds += time.perf_counter() - t_db
 
 
 def _stale_document_ids(db: Session, org_id: uuid.UUID, repository_id: uuid.UUID,
@@ -228,6 +282,8 @@ def _ingest_tree(
     db: Session, org_id: uuid.UUID, repo: Repository, client: GitHubClient, embedder: Embedder,
     sha: str, kind: str, paths: list[str] | None, removed: list[str] | None,
 ) -> dict[str, Any]:
+    t_start = time.perf_counter()
+    parse_s = 0.0
     incremental = kind == "incremental"
     wanted = set(paths or []) if incremental else None
     stats: dict[str, Any] = {
@@ -246,13 +302,22 @@ def _ingest_tree(
         )
     }
     stale = _stale_document_ids(db, org_id, repo.id, embedder)
+    t_fetch = time.perf_counter()
     tarball = client.download_tarball(repo.full_name, sha)
+    fetch_s = time.perf_counter() - t_fetch
     kept: set[str] = set()  # paths present in the tree and eligible for indexing
     seen: set[str] = set()
     pending = 0
     writer = ChunkWriter(db, org_id, embedder)
 
-    for path, size, content in iter_tarball(tarball):
+    entries = iter_tarball(tarball)
+    while True:
+        t_it = time.perf_counter()
+        entry = next(entries, None)
+        fetch_s += time.perf_counter() - t_it
+        if entry is None:
+            break
+        path, size, content = entry
         if wanted is not None and path not in wanted:
             continue
         seen.add(path)
@@ -270,7 +335,9 @@ def _ingest_tree(
             if text is not None:
                 doc.content = text
                 doc.commit_sha = sha
+                t_p = time.perf_counter()
                 res = chunking.chunk_file_ex(path, text)
+                parse_s += time.perf_counter() - t_p
                 stats["chunks_created"] += writer.add(doc, path, res.chunks)
                 stats["files_reembedded"] = stats.get("files_reembedded", 0) + 1
                 pending += 1
@@ -293,7 +360,9 @@ def _ingest_tree(
             stats["files_ignored"] += 1
             kept.discard(path)
             continue
+        t_p = time.perf_counter()
         res = chunking.chunk_file_ex(path, text)
+        parse_s += time.perf_counter() - t_p
         if res.parse_error and len(stats["parse_errors"]) < MAX_REPORTED_PATHS:
             stats["parse_errors"].append(path)
         if doc is None:
@@ -328,6 +397,15 @@ def _ingest_tree(
     _delete_documents(db, org_id, repo.id, victims)
     stats["files_deleted"] = len(victims)
     db.commit()
+    total_s = time.perf_counter() - t_start
+    stats["chunks_embedded"] = writer.chunks_embedded
+    stats["chunks_reused"] = writer.chunks_reused
+    stats["timings"] = {
+        "fetch": round(fetch_s, 3), "parse": round(parse_s, 3),
+        "embed": round(writer.embed_seconds, 3),
+        "db": round(max(total_s - fetch_s - parse_s - writer.embed_seconds, 0.0), 3),
+        "total": round(total_s, 3),
+    }
     return stats
 
 

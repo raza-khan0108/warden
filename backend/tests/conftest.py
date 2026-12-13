@@ -28,7 +28,7 @@ from app.services.sessions import COOKIE_NAME, create_session_token  # noqa: E40
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 TABLES = (
-    "messages, conversations, agent_runs, symbol_graph, blame_cache, "
+    "llm_cache, org_token_usage, messages, conversations, agent_runs, symbol_graph, blame_cache, "
     "ingestion_jobs, chunks, documents, repositories, "
     "integrations, memberships, organizations, users"
 )

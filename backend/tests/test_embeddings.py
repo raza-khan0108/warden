@@ -237,3 +237,19 @@ def test_429_exhaustion_is_retryable_and_hides_key():
         e.embed(["x"])
     assert ei.value.retryable is True and secret not in str(ei.value)
     assert len(fv.calls) == 5 and clock.sleeps == [25.0] * 4
+
+
+def test_local_embedder_sorts_by_length_and_restores_order():
+    class Rec(FakeFastembed):
+        def embed(self, texts, batch_size=None):
+            self.seen = getattr(self, "seen", []) + [list(texts)]
+            for t in texts:
+                v = [0.0] * 768
+                v[0] = float(len(t))
+                yield v
+
+    fm = Rec()
+    e = LocalEmbedder(model=fm, batch_size=2, max_chars=5)
+    out = e.embed(["abcdefghij", "a", "abc", "ab"])
+    assert [v[0] for v in out] == [5.0, 1.0, 3.0, 2.0]  # original order, capped at 5 chars
+    assert [len(t) for b in fm.seen for t in b] == [1, 2, 3, 5]  # batches go short -> long

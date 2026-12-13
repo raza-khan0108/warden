@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import os
 import struct
 import threading
 import time
@@ -46,7 +47,8 @@ class ConfigError(RuntimeError):
 
 VOYAGE_DIMS = (256, 512, 1024, 2048)
 LOCAL_MODEL_DIMS = {"jinaai/jina-embeddings-v2-base-code": 768}
-LOCAL_BATCH = 32
+LOCAL_BATCH = 8  # measured: 8 beat 16/32 on CPU (small batches + length sorting = less padding)
+LOCAL_MAX_CHARS = 4000  # embed-input cap: attention cost grows with length; model max is 8192 tok
 
 
 class Embedder(Protocol):
@@ -195,12 +197,16 @@ class LocalEmbedder:
     """fastembed (ONNX) on CPU. Import and model load are lazy; no rate limiting."""
 
     def __init__(self, model_name: str | None = None, dim: int | None = None,
-                 cache_dir: str | None = None, model: Any = None, batch_size: int = LOCAL_BATCH):
+                 cache_dir: str | None = None, model: Any = None, batch_size: int = LOCAL_BATCH,
+                 threads: int | None = None, max_chars: int = LOCAL_MAX_CHARS):
         s = get_settings()
         self._name = model_name or s.embedding_model
         self._expected_dim = dim or s.embedding_dim
         self._cache_dir = cache_dir if cache_dir is not None else s.fastembed_cache_dir
         self._batch = batch_size
+        self._threads = threads if threads is not None else (
+            s.embedding_threads or os.cpu_count() or None)
+        self._max_chars = max_chars
         self._model = model
         self._dim: int | None = None
         self._lock = threading.Lock()
@@ -221,7 +227,10 @@ class LocalEmbedder:
                 try:
                     from fastembed import TextEmbedding
 
-                    self._model = TextEmbedding(self._name, cache_dir=self._cache_dir)
+                    self._model = TextEmbedding(
+                        self._name, cache_dir=self._cache_dir,
+                        **({"threads": self._threads} if self._threads else {}),
+                    )
                 except Exception as e:  # noqa: BLE001
                     raise EmbeddingError(
                         f"Could not load local embedding model {self._name} ({type(e).__name__})",
@@ -233,9 +242,14 @@ class LocalEmbedder:
         if not texts:
             return []
         model = self._load()
-        out: list[list[float]] = []
-        for i in range(0, len(texts), self._batch):
-            batch = texts[i : i + self._batch]
+        # Longest-last ordering makes each ONNX batch uniform in length (less padding); the
+        # original order is restored below. Inputs are capped so one huge chunk can't dominate.
+        capped = [t[: self._max_chars] for t in texts]
+        order = sorted(range(len(capped)), key=lambda i: len(capped[i]))
+        out: list[list[float] | None] = [None] * len(texts)
+        for i in range(0, len(order), self._batch):
+            idx = order[i : i + self._batch]
+            batch = [capped[j] for j in idx]
             try:
                 vecs = [[float(x) for x in v] for v in model.embed(batch, batch_size=self._batch)]
             except Exception as e:  # noqa: BLE001
@@ -246,9 +260,10 @@ class LocalEmbedder:
                 raise EmbeddingError(
                     f"Local model {self._name} returned unexpected shape "
                     f"(expected dim {self._expected_dim})", retryable=False)
-            out.extend(vecs)
+            for j, v in zip(idx, vecs, strict=True):
+                out[j] = v
         self._dim = self._expected_dim
-        return out
+        return out  # type: ignore[return-value]
 
 
 def get_embedder() -> Embedder:
