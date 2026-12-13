@@ -43,6 +43,10 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check app tests
       - run: alembic upgrade head
+        env:
+          # Test-only role so migration 0012 creates it (tests/conftest.py uses the same values).
+          WARDEN_APP_DB_USER: warden_app_test
+          WARDEN_APP_DB_PASSWORD: test-only-app-password
       - run: pytest
 
   frontend:
