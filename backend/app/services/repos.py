@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.models import Chunk, Document, IngestionJob, Repository
 from app.services import tenancy
 from app.services.github_app import GitHubClient, GitHubError, get_github_client
-from app.services.jobs import enqueue_job
+from app.services.jobs import enqueue_job, reap_stuck_jobs
 
 log = logging.getLogger(__name__)
 
@@ -131,6 +131,7 @@ def connect_repo(db: Session, org_id: uuid.UUID, github_repo_id: int
 
 def trigger_ingest(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, kind: str
                    ) -> IngestionJob:
+    reap_stuck_jobs(db, org_id=org_id)
     repo = get_repo(db, org_id, repo_id)
     if has_active_job(db, org_id, repo.id):
         raise RepoError(409, "An ingestion job is already queued or running for this repository")
@@ -176,6 +177,7 @@ def set_privacy(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, is_private: 
 
 
 def list_repos(db: Session, org_id: uuid.UUID) -> list[dict[str, Any]]:
+    reap_stuck_jobs(db, org_id=org_id)
     repos = list(
         db.scalars(
             select(Repository).where(Repository.org_id == org_id).order_by(Repository.full_name)
@@ -229,6 +231,7 @@ def repo_view(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID) -> dict[str, A
 
 def list_jobs(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID | None, status: str | None,
               limit: int) -> list[dict[str, Any]]:
+    reap_stuck_jobs(db, org_id=org_id)
     stmt = (
         select(IngestionJob, Repository.full_name)
         .join(

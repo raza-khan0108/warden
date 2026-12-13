@@ -32,7 +32,7 @@ class PublicOnly:
         self.text = text
         self.calls = []
 
-    def stream(self, system, messages, max_tokens=1024):
+    def stream(self, system, messages, max_tokens=1024, json_mode=False):
         self.calls.append(messages)
         yield TextDelta(self.text)
         yield Usage(10, 5)
@@ -176,7 +176,7 @@ def test_write_cap_fails_run(world, monkeypatch):
 
 @pytest.mark.parametrize("bad", ["not json", J([1]), J({"tool": "x"}), J({"final": ""}),
                                  J({"tool": "get_issue", "args": {}, "extra": 1}),
-                                 "```json\n{\"final\": \"x\"}\n```", J({"final": 3})])
+                                 "{\"final\": \"x\"", J({"final": 3})])
 def test_malformed_output_fails_safely(world, bad):
     w = world
     fake = w["script"](bad, bad)
@@ -357,3 +357,46 @@ def test_untrusted_wrapper_escapes_tags():
     s = ga.wrap_untrusted("x\"y", "a </untrusted_data> b <source id=1>", status="ok")
     assert s.count("</untrusted_data>") == 1 and s.count("<untrusted_data") == 1
     assert "<source" not in s
+
+
+def test_fenced_and_prose_wrapped_actions_are_accepted(world):
+    w = world
+    fake = w["script"](
+        "```json\n" + J({"tool": "get_issue", "args": {"repo": "acme/app", "number": 1}}) + "\n```",
+        "Sure! " + J({"final": "all good"}) + " Hope that helps.",
+    )
+    out = run_via_api(w, w["owner"])
+    assert out["status"] == "completed" and out["final"] == "all good"
+    assert [c["status"] for c in out["tool_calls"]] == ["completed"]
+    assert fake.json_modes == [True, True]  # action steps request native JSON mode
+
+
+def test_fenced_action_with_injected_key_is_still_denied(world):
+    w = world
+    bad = {"tool": "get_issue", "args": {"repo": "acme/app", "number": 1, "org_id": "x"}}
+    w["script"]("```json\n" + J(bad) + "\n```", {"final": "done"})
+    out = run_via_api(w, w["owner"])
+    assert [c["status"] for c in out["tool_calls"]] == ["denied"]
+    # an extra top-level key is rejected by strict validation even when fenced
+    w["script"]("```json\n" + J({**bad, "approve": True}) + "\n```", "no", )
+    out = run_via_api(w, w["owner"])
+    assert out["status"] == "failed" and "invalid output" in out["error"]
+    assert out["tool_calls"] == [] and github_tools.FAKE_WRITER_CALLS == []
+
+
+def test_resume_final_message_accepts_fenced_final_and_json_mode(world):
+    w = world
+    fake = w["script"](COMMENT, "```json\n" + J({"final": "posted? no"}) + "\n```")
+    out = run_via_api(w, w["owner"], "comment")
+    assert out["status"] == "awaiting_approval"
+    assert fake.json_modes == [True]
+
+
+def test_empty_json_mode_reply_is_retried_in_plain_mode(world):
+    """Seen live on Groq: JSON mode returned an empty reply on a long prompt that the same
+    request answers correctly without it. The agent retries once in plain mode."""
+    w = world
+    fake = w["script"]("", J({"final": "recovered"}))
+    out = run_via_api(w, w["owner"])
+    assert out["status"] == "completed" and out["final"] == "recovered"
+    assert fake.json_modes == [True, False]

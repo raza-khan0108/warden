@@ -117,6 +117,7 @@ class LLMRouter:
         *,
         private: bool = False,
         builder: Builder | None = None,
+        json_mode: bool = False,
     ) -> Iterator[Any]:
         eligible = self.eligible(private)
         if not eligible:
@@ -143,7 +144,9 @@ class LLMRouter:
             try:
                 self.last_provider, self.last_model = spec.name, spec.model
                 yield Routed(spec.name, spec.model, used, est)
-                for ev in p.stream(system, msgs, max_tokens):
+                # only pass the flag when asked, so providers/doubles without it keep working
+                kw = {"json_mode": True} if json_mode else {}
+                for ev in p.stream(system, msgs, max_tokens, **kw):
                     if isinstance(ev, TextDelta):
                         started = True
                     yield ev
@@ -184,10 +187,11 @@ class LLMRouter:
         max_tokens: int = 1024,
         *,
         private: bool = False,
+        json_mode: bool = False,
     ) -> Completion:
         parts: list[str] = []
         usage = Usage()
-        for ev in self.stream(system, messages, max_tokens, private=private):
+        for ev in self.stream(system, messages, max_tokens, private=private, json_mode=json_mode):
             if isinstance(ev, TextDelta):
                 parts.append(ev.text)
             elif isinstance(ev, Usage):
@@ -235,6 +239,7 @@ def build_provider(name: str) -> Any | None:
             spec, base, getattr(s, f"{name}_api_key"),
             stall_timeout=getattr(s, f"{name}_stall_timeout", 0) or None,
             extra_body=extra,
+            json_mode_supported=getattr(s, f"{name}_json_mode", True),
         )
     log.warning("llm chain: unknown provider %r ignored", name)
     return None

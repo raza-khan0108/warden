@@ -1,4 +1,7 @@
+import logging
+
 from celery import Celery
+from celery.signals import worker_ready
 
 from app.config import get_settings
 
@@ -17,3 +20,16 @@ celery_app.conf.broker_transport_options = {
     **(celery_app.conf.broker_transport_options or {}),
     "visibility_timeout": 7200,
 }
+
+
+@worker_ready.connect
+def _reap_on_worker_ready(**_kwargs) -> None:
+    """A restarted worker means any `running` job from the previous one is dead: sweep."""
+    try:
+        from app.db import SessionLocal
+        from app.services.jobs import reap_stuck_jobs
+
+        with SessionLocal() as db:
+            reap_stuck_jobs(db)
+    except Exception:  # noqa: BLE001 - never block worker startup
+        logging.getLogger(__name__).exception("stuck-job sweep on worker_ready failed")

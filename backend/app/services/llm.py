@@ -159,7 +159,8 @@ class AnthropicProvider:
         return True  # constructed only with a key (or an injected client)
 
     def stream(
-        self, system: str, messages: list[Message], max_tokens: int = 1024
+        self, system: str, messages: list[Message], max_tokens: int = 1024,
+        json_mode: bool = False,  # no native JSON mode here: callers use the tolerant parser
     ) -> Iterator[LLMEvent]:
         try:
             with self._client.messages.stream(
@@ -264,6 +265,7 @@ class FakeLLM:
     excerpt_chars: int = 160
     delta_chars: int = 12
     calls: list[FakeCall] = field(default_factory=list)
+    json_modes: list[bool] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.responses = list(self.responses)
@@ -292,8 +294,10 @@ class FakeLLM:
         return "\n".join(lines)
 
     def stream(
-        self, system: str, messages: list[Message], max_tokens: int = 1024
+        self, system: str, messages: list[Message], max_tokens: int = 1024,
+        json_mode: bool = False,
     ) -> Iterator[LLMEvent]:
+        self.json_modes.append(json_mode)
         self.calls.append(FakeCall(system, [dict(m) for m in messages], max_tokens))
         if self.responses:
             item = self.responses.pop(0)

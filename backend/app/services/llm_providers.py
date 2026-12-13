@@ -58,6 +58,7 @@ class OpenAICompatProvider:
         timeout: float | None = None,
         stall_timeout: float | None = None,
         extra_body: dict | None = None,
+        json_mode_supported: bool = True,
     ):
         self._spec = spec
         self._base_url = base_url.rstrip("/")
@@ -69,6 +70,7 @@ class OpenAICompatProvider:
         # in seconds instead of after the full request timeout. It also bounds gaps mid-stream.
         self._stall_timeout = stall_timeout
         self._extra_body = dict(extra_body or {})
+        self._json_mode_supported = json_mode_supported
 
     @property
     def name(self) -> str:
@@ -89,7 +91,8 @@ class OpenAICompatProvider:
         return h
 
     def stream(
-        self, system: str, messages: list[Message], max_tokens: int = 1024
+        self, system: str, messages: list[Message], max_tokens: int = 1024,
+        json_mode: bool = False,
     ) -> Iterator[LLMEvent]:
         body = {
             "model": self._spec.model,
@@ -99,6 +102,9 @@ class OpenAICompatProvider:
             "stream_options": {"include_usage": True},
             **self._extra_body,
         }
+        json_mode = json_mode and self._json_mode_supported  # per-provider opt-out (see config)
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
         prompt_chars = len(system) + sum(len(m["content"]) for m in messages)
         url = f"{self._base_url}/chat/completions"
         client = self._client or httpx.Client(
@@ -111,7 +117,17 @@ class OpenAICompatProvider:
         usage_in = usage_out = None
         stop: str | None = None
         try:
-            with client.stream("POST", url, json=body, headers=self._headers()) as resp:
+            resp_cm = client.stream("POST", url, json=body, headers=self._headers())
+            resp = resp_cm.__enter__()
+            if resp.status_code == 400 and json_mode:
+                # Provider/model may not support response_format: retry once without it.
+                resp_cm.__exit__(None, None, None)
+                log.warning("llm json_mode rejected provider=%s; retrying without it",
+                            self._spec.name)
+                body.pop("response_format", None)
+                resp_cm = client.stream("POST", url, json=body, headers=self._headers())
+                resp = resp_cm.__enter__()
+            try:
                 if resp.status_code >= 400:
                     raise map_http_status(resp.status_code, resp.headers.get("retry-after"))
                 for line in resp.iter_lines():
@@ -136,6 +152,8 @@ class OpenAICompatProvider:
                             yield TextDelta(text)
                         if choice.get("finish_reason"):
                             stop = choice["finish_reason"]
+            finally:
+                resp_cm.__exit__(None, None, None)
         except LLMError:
             raise
         except httpx.HTTPError:
@@ -151,5 +169,8 @@ class OpenAICompatProvider:
             stop or "end_turn",
         )
 
-    def complete(self, system: str, messages: list[Message], max_tokens: int = 1024) -> Completion:
-        return _collect(self.stream(system, messages, max_tokens))
+    def complete(
+        self, system: str, messages: list[Message], max_tokens: int = 1024,
+        json_mode: bool = False,
+    ) -> Completion:
+        return _collect(self.stream(system, messages, max_tokens, json_mode=json_mode))

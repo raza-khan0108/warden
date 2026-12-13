@@ -55,10 +55,16 @@ class Settings(BaseSettings):
     groq_max_request_tokens: int = 8000
     # gpt-oss spends output tokens on hidden reasoning; "low" cuts that (and the 8K TPM cost).
     groq_reasoning_effort: str = "low"
+    # Measured live: gpt-oss-120b returns an EMPTY reply in JSON mode on the agent's long prompt
+    # (same request answers fine without it), and the retry would double the 8K-TPM cost.
+    groq_json_mode: bool = False
     # Max seconds to wait for any chunk before failing over; 0 = use llm_timeout_seconds.
     groq_stall_timeout: float = 15.0
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-3.8-flash"
+    # gemini-3.8-flash measured 10-45 s per tiny call (3 of 5 timed out) on 2026-12-13; the lite
+    # model answers in ~1 s and passed the live agent read + write-proposal tasks. Avoid the
+    # moving "-latest" aliases. 2.5-flash* now returns 404 for new users.
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_data_policy: str = "public_only"
     gemini_rpm: int = 10
     gemini_tpm: int = 250000
@@ -81,6 +87,7 @@ class Settings(BaseSettings):
     embedding_dim: int = 768  # must equal the chunks.embedding column dim
     ingest_max_file_bytes: int = 500_000
     ingest_max_retries: int = 3
+    job_stuck_seconds: int = 1800  # queued/running jobs idle longer than this are reaped
     celery_eager: bool = False  # run tasks inline (tests/dev only)
     github_api_url: str = "https://api.github.com"
 

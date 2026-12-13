@@ -30,6 +30,7 @@ from langgraph.graph import END, StateGraph
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from app.agents.json_extract import extract_json_object
 from app.config import get_settings
 from app.mcp import gateway, registry
 from app.mcp.gateway import RunContext
@@ -37,7 +38,7 @@ from app.mcp.redact import redact, redact_exception, redact_text
 from app.models import AgentRun, Approval, Repository, ToolCall
 from app.services import llm_store
 from app.services.chat import attr, escape_source_text
-from app.services.llm import LLMError, estimate_tokens
+from app.services.llm import LLMError, Usage, estimate_tokens
 from app.services.llm_router import build_router, spec_of
 from app.services.tracing import get_tracer
 
@@ -85,16 +86,14 @@ path, first 7 characters of the sha and the line range exactly from tool results
 
 
 def parse_action(text: str, *, allow_tool: bool = True) -> tuple[dict[str, Any] | None, str | None]:
-    """Strict parse. Returns (action, None) or (None, reason). Accepts only
+    """Tolerant extraction (fences/prose, see json_extract), then strict validation.
+    Returns (action, None) or (None, reason). Accepts only
     {"tool": str, "args": object} or {"final": non-empty str}; any other shape is rejected."""
     if not isinstance(text, str) or len(text) > MAX_MODEL_TEXT:
         return None, "output missing or too long"
-    try:
-        obj = json.loads(text.strip())
-    except (ValueError, RecursionError):
-        return None, "output is not a single JSON object"
-    if not isinstance(obj, dict):
-        return None, "output is not a JSON object"
+    obj, err = extract_json_object(text)
+    if obj is None:
+        return None, f"invalid_json: {err}"
     keys = set(obj)
     if keys == {"final"}:
         f = obj["final"]
@@ -222,8 +221,24 @@ def _build_graph(ctx: _Ctx):
         try:
             with ctx.trace.generation("plan", model=ctx.router.name, input=None):
                 comp = ctx.router.complete(
-                    system_prompt(), s["messages"], MAX_OUTPUT_TOKENS, private=private
+                    system_prompt(), s["messages"], MAX_OUTPUT_TOKENS, private=private,
+                    json_mode=True,
                 )
+                if not comp.text.strip():
+                    # Seen live (Groq gpt-oss-120b): JSON mode can return an empty reply on a
+                    # long prompt that the same request answers correctly without it. Retry once
+                    # in plain mode; the tolerant parser handles fences/prose. Usage of the empty
+                    # attempt is kept so the budget stays honest.
+                    first = comp.usage
+                    comp = ctx.router.complete(
+                        system_prompt(), s["messages"], MAX_OUTPUT_TOKENS, private=private,
+                        json_mode=False,
+                    )
+                    comp.usage = Usage(
+                        (comp.usage.input_tokens or 0) + (first.input_tokens or 0),
+                        (comp.usage.output_tokens or 0) + (first.output_tokens or 0),
+                        comp.usage.stop_reason,
+                    )
         except LLMError as e:
             log.warning("agent llm error run=%s kind=%s", ctx.run_id, e.kind)
             return {"error": str(e)[:500], "action": None}
