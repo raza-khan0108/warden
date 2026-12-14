@@ -100,7 +100,10 @@ function fixture(extra: Partial<GraphOut> = {}): GraphOut {
 function setup(status: number, body: unknown, overview?: { status: number; body: unknown }) {
   const f = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === `${B}/repos`) return { ok: true, status: 200, json: async () => [{ id: "r1", full_name: "acme/api" }] };
-    if (url === `${B}/repos/r1/graph`) return { ok: status < 400, status, json: async () => body };
+    if (url.split("?")[0] === `${B}/repos/r1/graph`) {
+      const b = status < 400 && body && (body as { nodes?: unknown }).nodes ? { status: "ready", stale: false, sha: "abcdef1234567", graph_sha: "abcdef1234567", graph: body, error: null, default_limit: 400, max_limit: 2000 } : body;
+      return { ok: status < 400, status, json: async () => b };
+    }
     if (url === `${B}/repos/r1/diagram/overview` && init?.method === "POST" && overview)
       return { ok: overview.status < 400, status: overview.status, json: async () => overview.body };
     throw new Error(`unmocked ${url}`);
@@ -219,7 +222,7 @@ describe("diagram page: graph tab", () => {
     expect(screen.getByText("Loading diagram...")).toBeTruthy();
     await waitFor(() => expect(screen.getAllByTestId("file-node").length).toBe(5));
     expect(screen.getByText("acme/api")).toBeTruthy();
-    expect(screen.getByText(/most connected of 99 files/)).toBeTruthy();
+    expect(screen.getByText("Showing 5 of 99 modules")).toBeTruthy();
     expect(screen.getByText("abcdef1")).toBeTruthy();
     expect(nodeLabels().some((t) => t.includes("main.py"))).toBe(true);
     expect(screen.getAllByTestId("folder-node").length).toBe(2);

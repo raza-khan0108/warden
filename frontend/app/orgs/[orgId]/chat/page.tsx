@@ -1,12 +1,16 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { API } from "../../../../lib/api";
+import { API, apiFetch } from "../../../../lib/api";
 import type { RepoOut } from "../../../../lib/repos";
 import {
   ChatHttpError,
   fetchConversation,
   fetchConversations,
+  citationTarget,
+  describeChatError,
+  sourceTypesFor,
+  type ChatErrorView,
   isWeakAnswer,
   splitCitations,
   streamChat,
@@ -32,7 +36,8 @@ type Turn = {
   text: string;
   citations: Citation[];
   streaming?: boolean;
-  error?: string;
+  error?: ChatErrorView;
+  prompt?: string;
 };
 
 const MAX_LEN = 4000;
@@ -132,6 +137,7 @@ export default function ChatPage({ params }: { params: { orgId: string } }) {
   const [openError, setOpenError] = useState<string | null>(null);
   const [activeConv, setActiveConv] = useState<string | undefined>(undefined);
   const [sheet, setSheet] = useState(false);
+  const [withIssuesPrs, setWithIssuesPrs] = useState(false);
   const conv = useRef<string | undefined>(undefined);
   const abort = useRef<AbortController | null>(null);
   const nextId = useRef(1);
@@ -150,7 +156,7 @@ export default function ChatPage({ params }: { params: { orgId: string } }) {
   useEffect(() => {
     if (typeof window !== "undefined") wantedRepo.current = new URLSearchParams(window.location.search).get("repo");
     let live = true;
-    fetch(`${API}/orgs/${orgId}/repos`, { credentials: "include" })
+    apiFetch(`${API}/orgs/${orgId}/repos`, { credentials: "include" })
       .then(async (r) => {
         if (r.status === 401) {
           if (live) setSignedOut(true);
@@ -202,9 +208,15 @@ export default function ChatPage({ params }: { params: { orgId: string } }) {
     setTurns((p) => p.map((t) => (t.id === id ? f(t) : t)));
   }
 
-  async function send(override?: string) {
+  function retry(id: number, prompt: string) {
+    // Drop the failed exchange (user turn + failed answer) and resend the same message.
+    setTurns((p) => p.filter((t) => t.id !== id && t.id !== id - 1));
+    void send(prompt, true);
+  }
+
+  async function send(override?: string, force = false) {
     const message = (override ?? input).trim();
-    if (!message || busy) return;
+    if (!message || (busy && !force)) return;
     const uid = nextId.current;
     const aid = uid + 1;
     nextId.current += 2;
@@ -221,7 +233,7 @@ export default function ChatPage({ params }: { params: { orgId: string } }) {
     try {
       for await (const ev of streamChat(
         orgId,
-        { conversation_id: conv.current, repo_id: repoId || undefined, message },
+        { conversation_id: conv.current, repo_id: repoId || undefined, message, source_types: sourceTypesFor(withIssuesPrs) },
         ac.signal,
       )) {
         if (ev.type === "meta") {
@@ -229,7 +241,7 @@ export default function ChatPage({ params }: { params: { orgId: string } }) {
           setActiveConv(ev.conversation_id);
         } else if (ev.type === "delta") patch(aid, (t) => ({ ...t, text: t.text + ev.text }));
         else if (ev.type === "citations") patch(aid, (t) => ({ ...t, citations: ev.citations }));
-        else if (ev.type === "error") patch(aid, (t) => ({ ...t, error: ev.message }));
+        else if (ev.type === "error") patch(aid, (t) => ({ ...t, error: describeChatError({ message: ev.message, code: ev.code, retryable: ev.retryable }), prompt: message }));
       }
       patch(aid, (t) => ({ ...t, streaming: false }));
     } catch (e) {
@@ -237,8 +249,11 @@ export default function ChatPage({ params }: { params: { orgId: string } }) {
         patch(aid, (t) => ({ ...t, streaming: false }));
       } else {
         if (e instanceof ChatHttpError && (e.status === 401 || e.status === 403)) setSignedOut(true);
-        const msg = e instanceof ChatHttpError ? e.message : "Could not reach the server.";
-        patch(aid, (t) => ({ ...t, streaming: false, error: msg }));
+        const view: ChatErrorView =
+          e instanceof ChatHttpError
+            ? describeChatError({ status: e.status, code: e.code, message: e.message, resetAt: e.resetAt })
+            : { kind: "network", title: "Offline", message: "Could not reach the server.", retryable: true };
+        patch(aid, (t) => ({ ...t, streaming: false, error: view, prompt: message }));
       }
     } finally {
       setBusy(false);
@@ -276,6 +291,11 @@ export default function ChatPage({ params }: { params: { orgId: string } }) {
   }
 
   function openCitation(c: Citation) {
+    const target = citationTarget(c);
+    if (target.kind === "external") {
+      window.open(target.url, "_blank", "noopener,noreferrer");
+      return;
+    }
     setViewer({
       orgId,
       repoId: c.repository_id,
@@ -379,6 +399,21 @@ export default function ChatPage({ params }: { params: { orgId: string } }) {
               )}
             </div>
 
+            <div className="flex flex-col gap-xs">
+              <span className="text-sm font-bold">Sources</span>
+              <SegmentedControl
+                tone="light"
+                label="Sources"
+                options={[
+                  { value: "default", label: "Code + docs" },
+                  { value: "all", label: "Include issues & PRs" },
+                ]}
+                value={withIssuesPrs ? "all" : "default"}
+                onChange={(v) => setWithIssuesPrs(v === "all")}
+                disabled={busy}
+              />
+            </div>
+
             <div className="flex flex-1 flex-col">
               {turns.length === 0 ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-md py-xl text-center">
@@ -443,9 +478,16 @@ export default function ChatPage({ params }: { params: { orgId: string } }) {
                             </p>
                           )}
                           {t.error && (
-                            <p role="alert" className="font-bold text-danger">
-                              {t.error}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-sm" data-error-kind={t.error.kind}>
+                              <p role="alert" className="font-bold text-danger">
+                                {t.error.message}
+                              </p>
+                              {t.error.retryable && t.prompt && (
+                                <Button type="button" size="sm" variant="secondary" onClick={() => retry(t.id, t.prompt!)}>
+                                  Try again
+                                </Button>
+                              )}
+                            </div>
                           )}
                           {t.citations.length > 0 && (
                             <div className="flex flex-col gap-xs">

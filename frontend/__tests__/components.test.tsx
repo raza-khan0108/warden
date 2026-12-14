@@ -41,6 +41,14 @@ describe("SegmentedControl", () => {
     expect(screen.getByRole("tab", { name: "Code" }).getAttribute("aria-selected")).toBe("false");
   });
 
+  test("tone=dark renders the dark pill wrapper, light the cream one", () => {
+    const { rerender } = render(<SegmentedControl tone="dark" options={options} value="code" onChange={() => {}} />);
+    expect(screen.getByRole("tablist").className).toContain("bg-bg-dark");
+    expect(screen.getByRole("tab", { name: "Code" }).className).toContain("bg-accent");
+    rerender(<SegmentedControl tone="light" options={options} value="code" onChange={() => {}} />);
+    expect(screen.getByRole("tablist").className).toContain("bg-bg-cream");
+  });
+
   test("onChange fires with clicked option value", () => {
     const onChange = vi.fn();
     render(<SegmentedControl options={options} value="code" onChange={onChange} />);

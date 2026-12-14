@@ -94,9 +94,20 @@ class Settings(BaseSettings):
 
     embedding_threads: int = 0  # onnx intra-op threads for the local embedder; 0 = all CPUs
     embedding_dim: int = 768  # must equal the chunks.embedding column dim
+    # Local cross-encoder reranker over the top-N fused hits (C1). Off unless measured to help.
+    rerank_enabled: bool = False
+    rerank_model: str = "jinaai/jina-reranker-v1-turbo-en"
+    rerank_top_n: int = 20
+    rerank_max_chars: int = 2000
     ingest_max_file_bytes: int = 500_000
     ingest_max_retries: int = 3
+    max_tarball_bytes: int = 500 * 1024 * 1024  # abort a repo download past this size
     job_stuck_seconds: int = 1800  # queued/running jobs idle longer than this are reaped
+    # Interactive import graph (C5): default node cap, hard max a client may ask for, and how long
+    # a `building` cache row may sit before a request restarts it.
+    diagram_max_nodes: int = 250
+    diagram_hard_max_nodes: int = 1000
+    diagram_build_stuck_seconds: int = 600
     celery_eager: bool = False  # run tasks inline (tests/dev only)
     github_api_url: str = "https://api.github.com"
 

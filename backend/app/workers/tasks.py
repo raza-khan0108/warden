@@ -155,3 +155,16 @@ def run_ingestion_job(self, job_id: str, org_id: str) -> dict:
             return {"status": "busy-gave-up"}
         raise self.retry(countdown=out.countdown, exc=None)
     return {"status": out.status}
+
+
+@celery_app.task(name="warden.build_diagram_graph")
+def build_diagram_graph(org_id: str, repository_id: str, sha: str) -> dict:
+    """Build and cache the import graph for (org, repo, sha); see services/diagram_cache.py."""
+    from app.services.diagram_cache import build_and_store
+
+    db = SessionLocal()
+    try:
+        return {"status": build_and_store(
+            db, uuid.UUID(org_id), uuid.UUID(repository_id), sha)}
+    finally:
+        db.close()

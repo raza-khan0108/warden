@@ -3,7 +3,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -12,14 +12,18 @@ from app.db import get_db
 from app.models import Conversation, Message
 from app.schemas import ChatRequest, ConversationDetailOut, ConversationOut, MessageOut
 from app.services import chat as svc
-from app.services.search import SearchError
+from app.services.search import EmbeddingMismatchError, SearchError
 
 router = APIRouter(tags=["chat"])
 
 SSE_DOC = """Streams `text/event-stream` frames (`event:` + JSON `data:`) in this order:
 `meta {conversation_id, trace_id}`, zero or more `delta {text}`, `citations {citations: [...]}`,
-`done {message_id}`. On an LLM failure after streaming started, an `error {message}` frame is
-sent instead of `citations`/`done` and no assistant message is stored."""
+`done {message_id}`. On an LLM failure an `error {message, code, retryable}` frame is sent
+instead of `citations`/`done` and no assistant message is stored. `code` is one of
+`no_provider` (nothing configured/allowed; fix config), `providers_unavailable` (cooling down;
+retry), `rate_limited`, `provider_auth`, `chat_failed`. Pre-stream HTTP errors are JSON
+`{detail, code}` with code `not_found` (404), `token_budget_exceeded` (429, plus `reset_at`) or
+`embedding_mismatch` (409)."""
 
 
 @router.post(
@@ -27,6 +31,7 @@ sent instead of `citations`/`done` and no assistant message is stored."""
     summary="Ask a question about the indexed code (SSE stream)",
     description=SSE_DOC,
     response_class=StreamingResponse,
+    response_model=None,
     responses={
         200: {"content": {"text/event-stream": {}}, "description": "Server-sent events"},
         404: {"description": "Conversation or repository not found in this org/user scope"},
@@ -37,7 +42,7 @@ def chat(
     body: ChatRequest,
     ctx: OrgContext = Depends(org_context),
     db: Session = Depends(get_db),
-) -> StreamingResponse:
+) -> StreamingResponse | JSONResponse:
     """Owner or member. Answers only from retrieved sources and cites them as
     `[path@sha7:start-end]`; citations not matching a retrieved chunk are dropped. If retrieval
     is weak the model is not called and a fixed "couldn't find" answer is returned."""
@@ -49,11 +54,15 @@ def chat(
             body.message,
             conversation_id=body.conversation_id,
             repo_id=body.repo_id,
+            source_types=body.source_types,
         )
     except svc.ChatError as e:
-        raise HTTPException(e.status_code, e.detail) from None
+        return JSONResponse(
+            {"detail": e.detail, "code": e.code, **e.extra}, status_code=e.status_code
+        )
     except SearchError as e:
-        raise HTTPException(e.status_code, e.detail) from None
+        code = "embedding_mismatch" if isinstance(e, EmbeddingMismatchError) else "search_error"
+        return JSONResponse({"detail": e.detail, "code": code}, status_code=e.status_code)
     return StreamingResponse(
         svc.stream_answer(prep),
         media_type="text/event-stream",
@@ -94,7 +103,9 @@ def get_conversation(
     try:
         conv = svc.get_conversation(db, ctx.org_id, ctx.user.id, conversation_id)
     except svc.ChatError as e:
-        raise HTTPException(e.status_code, e.detail) from None
+        raise HTTPException(
+            e.status_code, e.detail, headers={"X-Error-Code": e.code}
+        ) from None
     msgs = db.scalars(
         select(Message)
         .where(Message.org_id == ctx.org_id, Message.conversation_id == conv.id)

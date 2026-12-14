@@ -66,7 +66,8 @@ def test_rrf_ordering_and_fields(db, world):
     top = hits[0]
     assert top.vec_rank is not None and top.fts_rank is not None
     assert top.distance == pytest.approx(0.0, abs=1e-6)
-    expected = 1 / (60 + top.vec_rank) + 1 / (60 + top.fts_rank)
+    expected = (svc.VEC_WEIGHT / (svc.RRF_K + top.vec_rank)
+                + svc.FTS_WEIGHT / (svc.RRF_K + top.fts_rank))
     assert top.rrf == pytest.approx(expected)
     assert top.rrf > max(h.rrf for h in hits[1:])
     assert top.repo == "acme/app" and top.sha == "a" * 40
@@ -217,3 +218,78 @@ def test_search_api_mismatch_409(db, client_for, world):
     r = client_for(owner).get(f"/orgs/{org.id}/search", params={"q": "hello"})
     assert r.status_code == 409
     assert "voyage-code-3" in r.json()["detail"] and "re-index" in r.json()["detail"].lower()
+
+
+def test_code_tsv_matches_whole_and_parts(db, world):
+    """Migration 0013: chunk text `parse_config` / `parseConfig` / `a.b_c` is findable by whole
+    identifier, by each part, and snake vs camel spellings meet in the middle."""
+    _, org, repo = world
+    snake = add_chunk(db, org, repo, "s.py", "def parse_config(path): pass", embed=False)
+    camel = add_chunk(db, org, repo, "c.ts", "function loadUserProfile() {}", embed=False)
+    dotted = add_chunk(db, org, repo, "d.py", "from app.services.search import x", embed=False)
+    add_chunk(db, org, repo, "n.py", "unrelated words only", embed=False)
+
+    def ids(q):
+        return {h.chunk_id for h in svc.hybrid_search(db, org.id, q, embedder=EMB)}
+
+    assert ids("parse_config") == {snake.id}
+    assert ids("parseConfig") == {snake.id}  # camel query hits the snake chunk via the joined form
+    assert ids("config") == {snake.id}
+    assert ids("load_user_profile") == {camel.id}
+    assert ids("loadUserProfile") == {camel.id}
+    assert ids("profile") == {camel.id}
+    assert ids("services") == {dotted.id}
+    assert ids("appservicessearch") == {dotted.id}
+
+
+def test_search_options_override_weights(db, world):
+    _, org, repo = world
+    add_chunk(db, org, repo, "a.py", "alpha beta", symbol="alpha")
+    a = svc.hybrid_search(db, org.id, "alpha beta", embedder=EMB, rrf_k=60, fts_weight=1.0)[0]
+    assert a.rrf == pytest.approx(1 / (60 + a.vec_rank) + 1 / (60 + a.fts_rank))
+
+
+class _FakeReranker:
+    name = "fake-rerank"
+
+    def __init__(self, prefer):
+        self.prefer = prefer
+        self.calls = 0
+
+    def score(self, query, docs):
+        self.calls += 1
+        return [1.0 if self.prefer in d else 0.0 for d in docs]
+
+
+def test_rerank_reorders_and_truncates(db, world):
+    _, org, repo = world
+    best = add_chunk(db, org, repo, "best.py", "alpha beta", symbol="alpha")
+    other = add_chunk(db, org, repo, "other.py", "alpha beta gamma delta", embed_text="zzz")
+    base = svc.hybrid_search(db, org.id, "alpha beta", embedder=EMB, rerank=False)
+    assert base[0].chunk_id == best.id and base[0].rerank_score is None
+    rr = _FakeReranker("gamma")
+    out = svc.hybrid_search(db, org.id, "alpha beta", embedder=EMB, rerank=True, reranker=rr, k=1)
+    assert rr.calls == 1
+    assert [h.chunk_id for h in out] == [other.id]
+    assert out[0].rerank_score == 1.0
+
+
+def test_rerank_failure_keeps_fused_order(db, world):
+    from app.services.embeddings import EmbeddingError
+
+    class Boom:
+        name = "boom"
+
+        def score(self, q, d):
+            raise EmbeddingError("x", retryable=False)
+
+    _, org, repo = world
+    best = add_chunk(db, org, repo, "best.py", "alpha beta", symbol="alpha")
+    out = svc.hybrid_search(db, org.id, "alpha beta", embedder=EMB, rerank=True, reranker=Boom())
+    assert out[0].chunk_id == best.id
+
+
+def test_rerank_off_in_test_env_by_default(db, world):
+    from app.services.embeddings import get_reranker
+
+    assert get_reranker() is None

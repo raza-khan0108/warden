@@ -91,47 +91,71 @@ def disambiguate_labels(paths: list[str]) -> dict[str, str]:
     return labels
 
 
-def build_graph(raw: RawGraph, sha: str, cap: int = MAX_GRAPH_NODES) -> dict:
+def make_payload(raw: RawGraph, sha: str, store_cap: int) -> dict:
+    """Rank modules by import degree and keep the top `store_cap`, in RANK order.
+
+    This is what the diagram cache stores: any smaller `limit` is a prefix, so a bigger or
+    smaller view never needs a rebuild. Labels are computed over the stored set so they stay
+    stable between limits.
+    """
     degree: dict[str, int] = {m: 0 for m in raw.modules}
     for a, b in raw.edges:
         degree[a] += 1
         degree[b] += 1
-    ranked = sorted(raw.modules, key=lambda p: (-degree[p], p))
-    kept = sorted(ranked[:cap])
+    kept = sorted(raw.modules, key=lambda p: (-degree[p], p))[:store_cap]
     keep = set(kept)
-    edges = [(a, b) for a, b in raw.edges if a in keep and b in keep]
-    indeg: dict[str, int] = dict.fromkeys(kept, 0)
-    outdeg: dict[str, int] = dict.fromkeys(kept, 0)
+    labels = disambiguate_labels(kept)
+    return {
+        "sha": sha,
+        "total_modules": len(raw.modules),
+        "total_edges": len(raw.edges),
+        "nodes": [
+            {
+                "id": p,
+                "path": p,
+                "label": labels[p],
+                "folder": cluster_of(p),
+                "language": language_for(p),
+                "definitions": top_definitions(raw.defs.get(p, [])),
+            }
+            for p in kept
+        ],
+        "edges": [[a, b] for a, b in raw.edges if a in keep and b in keep],
+    }
+
+
+def slice_payload(payload: dict, limit: int, max_limit: int | None = None) -> dict:
+    """The GraphOut dict for the first `limit` ranked nodes of a stored payload."""
+    stored = payload["nodes"][:limit]
+    keep = {n["id"] for n in stored}
+    edges = [(a, b) for a, b in payload["edges"] if a in keep and b in keep]
+    indeg: dict[str, int] = dict.fromkeys(keep, 0)
+    outdeg: dict[str, int] = dict.fromkeys(keep, 0)
     for a, b in edges:
         outdeg[a] += 1
         indeg[b] += 1
-    labels = disambiguate_labels(kept)
     nodes = [
-        {
-            "id": p,
-            "path": p,
-            "label": labels[p],
-            "folder": cluster_of(p),
-            "language": language_for(p),
-            "in_degree": indeg[p],
-            "out_degree": outdeg[p],
-            "definitions": top_definitions(raw.defs.get(p, [])),
-        }
-        for p in kept
+        {**n, "in_degree": indeg[n["id"]], "out_degree": outdeg[n["id"]]}
+        for n in sorted(stored, key=lambda n: n["id"])
     ]
     counts: dict[str, int] = {}
-    for p in kept:
-        f = cluster_of(p)
-        counts[f] = counts.get(f, 0) + 1
-    folders = [
-        {"id": f, "label": f or "(root)", "count": counts[f]} for f in sorted(counts)
-    ]
+    for n in nodes:
+        counts[n["folder"]] = counts.get(n["folder"], 0) + 1
+    truncated = payload["total_modules"] > len(nodes)
     return {
-        "sha": sha,
-        "truncated": len(raw.modules) > cap,
-        "total_modules": len(raw.modules),
-        "total_edges": len(raw.edges),
+        "sha": payload["sha"],
+        "truncated": truncated,
+        "total_modules": payload["total_modules"],
+        "total_edges": payload["total_edges"],
+        "limit": limit,
+        "max_limit": max_limit if max_limit is not None else limit,
+        "can_show_more": truncated and len(payload["nodes"]) > len(nodes)
+        and (max_limit is None or limit < max_limit),
         "nodes": nodes,
-        "edges": [{"source": a, "target": b} for a, b in edges],
-        "folders": folders,
+        "edges": [{"source": a, "target": b} for a, b in sorted(edges)],
+        "folders": [{"id": f, "label": f or "(root)", "count": counts[f]} for f in sorted(counts)],
     }
+
+
+def build_graph(raw: RawGraph, sha: str, cap: int = MAX_GRAPH_NODES) -> dict:
+    return slice_payload(make_payload(raw, sha, cap), cap)

@@ -41,6 +41,7 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)) -> Web
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid signature")
 
     event = request.headers.get("X-GitHub-Event", "")
+    delivery_id = (request.headers.get("X-GitHub-Delivery") or "").strip()[:128] or None
     if event == "ping":
         return WebhookAck(status="handled")
     if event not in ("installation", "installation_repositories", "repository", "push",
@@ -57,8 +58,8 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)) -> Web
         if event == "repository":
             return _repository(db, payload)
         if event == "push":
-            return WebhookAck(status=ev.handle_push(db, payload))
-        return WebhookAck(status=ev.handle_issue_event(db, event, payload))
+            return WebhookAck(status=ev.handle_push(db, payload, delivery_id))
+        return WebhookAck(status=ev.handle_issue_event(db, event, payload, delivery_id))
     except (ValueError, KeyError, TypeError, AttributeError):  # incl. MalformedPayload
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Malformed payload") from None
 

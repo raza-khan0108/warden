@@ -1,6 +1,6 @@
 export type Segment = { value: string; label: string };
 
-/** `tone="dark"` (default) for dark headers; `tone="light"` for use on the sage Panel. */
+/** `tone="dark"` (default) renders its own dark pill wrapper; `tone="light"` a cream one for use on the sage Panel. */
 export function SegmentedControl({
   options,
   value,
@@ -23,7 +23,7 @@ export function SegmentedControl({
       aria-label={label}
       className={
         "inline-flex max-w-full flex-wrap items-center gap-xs self-start " +
-        (light ? "rounded-pill bg-bg-cream p-xs" : "")
+        (light ? "rounded-pill bg-bg-cream p-xs" : "rounded-pill bg-bg-dark p-xs")
       }
     >
       {options.map((o) => {

@@ -36,7 +36,7 @@ class Chunk(IdMixin, TimestampMixin, Base):
     embedding: Mapped[Any] = mapped_column(Vector(EMBEDDING_DIM), nullable=True)
     tsv: Mapped[Any] = mapped_column(
         TSVECTOR,
-        Computed("to_tsvector('simple', coalesce(symbol,'') || ' ' || text)", persisted=True),
+        Computed("code_tsv(symbol, text)", persisted=True),
         nullable=True,
     )
     embedding_model: Mapped[str | None]

@@ -10,10 +10,11 @@ import io
 import json
 import logging
 import tarfile
+import tempfile
 import time
 import uuid
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, BinaryIO
 
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.orm import Session
@@ -85,13 +86,46 @@ def _set_status(db: Session, org_id: uuid.UUID, repo: Repository, status: str,
     db.refresh(repo)
 
 
-def iter_tarball(data: bytes) -> Iterator[tuple[str, int, bytes | None]]:
+def refresh_github_privacy(db: Session, org_id: uuid.UUID, repo: Repository,
+                           client: GitHubClient) -> None:
+    """Best-effort sync of GitHub's private flag on every (re)index, not just first connect.
+
+    GitHub private -> github_private and is_private both True. GitHub public -> only
+    github_private flips; is_private is left alone so an owner's force-private survives and a
+    repo never silently becomes public. Failures are logged and ignored (flags stay as they
+    are, which is the fail-closed state).
+    """
+    try:
+        match = next(
+            (r for r in client.list_installation_repos()
+             if int(r["id"]) == repo.github_repo_id), None,
+        )
+    except Exception as exc:  # noqa: BLE001 - never block indexing on a refresh
+        log.warning("privacy refresh failed for repo %s: %s", repo.id, type(exc).__name__)
+        return
+    if match is None or "private" not in match:
+        return
+    gh_private = bool(match["private"])
+    values: dict[str, Any] = {"github_private": gh_private}
+    if gh_private:
+        values["is_private"] = True
+    db.execute(
+        update(Repository).where(Repository.id == repo.id, Repository.org_id == org_id)
+        .values(**values)
+    )
+    db.commit()
+    db.refresh(repo)
+
+
+def iter_tarball(data: bytes | BinaryIO) -> Iterator[tuple[str, int, bytes | None]]:
     """Yield (path, size, content) for regular files, top-level directory stripped.
 
+    `data` is the archive bytes or a seekable binary file (preferred: nothing held in memory).
     content is None when the declared size already exceeds the ingest limit (not read).
     """
     limit = get_settings().ingest_max_file_bytes
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
+    fileobj = io.BytesIO(data) if isinstance(data, bytes | bytearray) else data
+    with tarfile.open(fileobj=fileobj, mode="r:*") as tf:
         for m in tf:
             if not m.isfile():
                 continue
@@ -276,6 +310,7 @@ def ingest_repo(
     try:
         client = client or _client_for(db, org_id)
         embedder = embedder or get_embedder()
+        refresh_github_privacy(db, org_id, repo, client)
         sha = sha or client.get_default_branch_sha(repo.full_name, repo.default_branch)
         stats = _ingest_tree(db, org_id, repo, client, embedder, sha, kind, paths, removed)
     except Exception:
@@ -292,6 +327,25 @@ def _ingest_tree(
     sha: str, kind: str, paths: list[str] | None, removed: list[str] | None,
 ) -> dict[str, Any]:
     t_start = time.perf_counter()
+    # Spool the archive to a temp file (removed on close, also on error); never held in memory.
+    with tempfile.TemporaryFile(prefix="warden-tarball-") as tmp:
+        streamer = getattr(client, "download_tarball_to", None)
+        if streamer is not None:
+            streamer(repo.full_name, sha, tmp)
+        else:  # minimal clients (e.g. the eval profiler's) that only expose the bytes API
+            tmp.write(client.download_tarball(repo.full_name, sha))
+        tmp.seek(0)
+        fetch_s = time.perf_counter() - t_start
+        return _ingest_tarball_file(
+            db, org_id, repo, embedder, sha, kind, paths, removed, tmp, t_start, fetch_s
+        )
+
+
+def _ingest_tarball_file(
+    db: Session, org_id: uuid.UUID, repo: Repository, embedder: Embedder,
+    sha: str, kind: str, paths: list[str] | None, removed: list[str] | None,
+    tarball: BinaryIO, t_start: float, fetch_s: float,
+) -> dict[str, Any]:
     parse_s = 0.0
     incremental = kind == "incremental"
     wanted = set(paths or []) if incremental else None
@@ -311,9 +365,6 @@ def _ingest_tree(
         )
     }
     stale = _stale_document_ids(db, org_id, repo.id, embedder)
-    t_fetch = time.perf_counter()
-    tarball = client.download_tarball(repo.full_name, sha)
-    fetch_s = time.perf_counter() - t_fetch
     kept: set[str] = set()  # paths present in the tree and eligible for indexing
     seen: set[str] = set()
     pending = 0
@@ -472,6 +523,7 @@ def ingest_issues_prs(
     _require_active(repo)
     client = client or _client_for(db, org_id)
     embedder = embedder or get_embedder()
+    refresh_github_privacy(db, org_id, repo, client)
     stale = _stale_document_ids(db, org_id, repo.id, embedder)
     wanted = set(numbers) if numbers else None
     stats: dict[str, Any] = {

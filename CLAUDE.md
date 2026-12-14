@@ -40,7 +40,7 @@ presentation only, NOT an app colour.
 
 Shared components live in `frontend/components/`: `DarkHeader`,
 `SegmentedControl`, `Pill` (pending | active | owner | member), `AvatarChip`,
-`ListRow`, `EmptyRow`, `Panel`, `Button` / `ButtonLink`, `TextField`,
+`ListRow`, `EmptyRow`, `Panel`, `Button` / `ButtonLink`,
 `Dialog` (modal), `CreateOrgDialog`.
 
 Layout and form patterns:

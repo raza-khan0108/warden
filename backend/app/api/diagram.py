@@ -2,7 +2,7 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,10 +11,9 @@ from app.agents.diagram import run_diagram
 from app.api.deps import OrgContext, org_context
 from app.db import get_db
 from app.models import Repository
-from app.schemas import GraphOut, OverviewOut
-from app.services.diagram_graph import build_graph, load_raw_graph
+from app.schemas import GraphStatusOut, OverviewOut
+from app.services import diagram_cache
 from app.services.diagram_overview import OverviewError, generate_overview
-from app.services.symbol_graph import ensure_graph
 
 router = APIRouter(tags=["diagram"])
 
@@ -71,20 +70,30 @@ def _indexed_repo(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, what: str)
     return repo
 
 
-@router.get("/orgs/{org_id}/repos/{repo_id}/graph", response_model=GraphOut)
+@router.get("/orgs/{org_id}/repos/{repo_id}/graph", response_model=GraphStatusOut)
 def get_graph(
     repo_id: uuid.UUID,
+    limit: int | None = Query(
+        default=None, ge=1,
+        description="Max nodes to return (default DIAGRAM_MAX_NODES, clamped to the hard max). "
+        "Use `can_show_more` / `max_limit` in the response to ask for more.",
+    ),
+    retry: bool = Query(default=False, description="Restart a failed build"),
     ctx: OrgContext = Depends(org_context),
     db: Session = Depends(get_db),
-) -> GraphOut:
-    """Structured internal-import graph of the repository at its indexed commit.
+) -> GraphStatusOut:
+    """Cached internal-import graph of the repository at its indexed commit.
 
-    Nodes are source files (capped at 250 by import degree, `truncated` says when more exist),
-    edges are internal imports only. Deterministic; no LLM is involved.
+    The graph is built by a background job. Poll this endpoint while `status` is `building`
+    (it is created on first request). When `ready`, `graph` holds the nodes (the top `limit`
+    by import degree; `graph.truncated`/`total_modules` say when more exist and
+    `graph.can_show_more` whether a larger `limit` returns them). If the repo was re-indexed,
+    the previous commit's graph is returned with `stale: true` until the new one is ready.
+    Node `label` is the basename, or the shortest unambiguous path suffix on collisions.
+    Deterministic; no LLM is involved.
     """
     repo = _indexed_repo(db, ctx.org_id, repo_id, "a graph")
-    sha = ensure_graph(db, ctx.org_id, repo)
-    return GraphOut(**build_graph(load_raw_graph(db, ctx.org_id, repo.id, sha), sha))
+    return GraphStatusOut(**diagram_cache.get_status(db, ctx.org_id, repo, limit, retry))
 
 
 @router.post("/orgs/{org_id}/repos/{repo_id}/diagram/overview", response_model=OverviewOut)

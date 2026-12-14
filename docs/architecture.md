@@ -9,7 +9,7 @@ Next.js UI ──► FastAPI API ──► Postgres (pgvector, FTS)
                  ▼
           Agent service (LangGraph)
                  ▼
-          MCP gateway ── policy engine ──► GitHub MCP server
+          MCP gateway ── policy engine ──► in-process GitHub tools (REST)
                  │
                  └─ read: auto-allow · write: create approval, wait
 
@@ -26,6 +26,24 @@ Tracing: Langfuse / OpenTelemetry
   afterthought — treat it as such in code review.
 - Every tool call — read or write — passes through the MCP gateway and
   the policy engine. No agent calls GitHub directly.
+- **Tool layer is in-process, not the official GitHub MCP server** (Week 4
+  decision). That server takes its token at process start, so a per-call,
+  repo-scoped installation token would need a process per call, and it would
+  add a second place where write tools exist. Tools live in `app/mcp/`
+  behind one gateway (`gateway.execute`); the only path that runs a write is
+  `gateway.execute_approved`, called only from `services/approvals.py`.
+- Approvals are bound to the call: a SHA-256 of (tool, repo, installation,
+  args) is stored at request time, copied at approval, and recomputed at
+  execution. A mismatch fails closed.
+- The runtime connects as a non-owner DB role (`warden_app`); `audit_logs` is
+  append-only via triggers (`ENABLE ALWAYS`) and the role has SELECT/INSERT
+  only. Migrations run as the owner.
+- LLM access goes through a router (`services/llm_router.py`): ordered
+  `LLM_CHAIN`, failover only before the first token, per-provider limits and
+  circuit breaker in Redis, and a privacy gate (private repos may only reach
+  `local` or `paid_no_training` providers).
+- Retrieval is hybrid: pgvector cosine plus code-aware full text
+  (`code_tsv`), fused with RRF (k=10, FTS weight 0.75).
 
 ## Data model
 
@@ -53,9 +71,16 @@ Tracing: Langfuse / OpenTelemetry
 - `tool_calls(agent_run_id, tool, args, risk, status, result)`
 
 **Governance**
-- `tool_policies(tool, risk, requires_approval)`
+- `tool_policies(tool, risk, requires_approval)` — can only tighten; a write
+  can never be auto-execute (DB CHECK)
+- `tool_calls` also carries `args_sha256`; `agent_runs` carries
+  `user_id, state, steps, conversation_id`
 - `approvals(tool_call_id, decided_by, decision, reason, decided_at)`
-- `audit_logs(org_id, actor, action, target, metadata, ts)` — append-only
+- `audit_logs(org_id, actor, action, target, metadata, ts)` — append-only,
+  no FK on `org_id`
+
+**Caches and graph**
+- `blame_cache`, `symbol_graph`, `diagram_cache` (per org, repo, sha), `llm_cache`
 
 **Evals**
 - `eval_sets(org_id, name)`

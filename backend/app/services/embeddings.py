@@ -266,6 +266,72 @@ class LocalEmbedder:
         return out  # type: ignore[return-value]
 
 
+class Reranker(Protocol):
+    @property
+    def name(self) -> str: ...
+    def score(self, query: str, docs: list[str]) -> list[float]: ...
+
+
+class LocalReranker:
+    """fastembed cross-encoder (ONNX, CPU). Lazy load; scores are only comparable within one call.
+    Never logs query or document text."""
+
+    def __init__(self, model_name: str | None = None, cache_dir: str | None = None,
+                 model: Any = None, max_chars: int | None = None):
+        s = get_settings()
+        self._name = model_name or s.rerank_model
+        self._cache_dir = cache_dir if cache_dir is not None else s.fastembed_cache_dir
+        self._max_chars = max_chars or s.rerank_max_chars
+        self._model = model
+        self._lock = threading.Lock()
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    def _load(self) -> Any:
+        with self._lock:
+            if self._model is None:
+                try:
+                    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+                    self._model = TextCrossEncoder(self._name, cache_dir=self._cache_dir)
+                except Exception as e:  # noqa: BLE001
+                    raise EmbeddingError(
+                        f"Could not load reranker {self._name} ({type(e).__name__})",
+                        retryable=False,
+                    ) from None
+            return self._model
+
+    def score(self, query: str, docs: list[str]) -> list[float]:
+        if not docs:
+            return []
+        model = self._load()
+        try:
+            out = [float(x) for x in model.rerank(query, [d[: self._max_chars] for d in docs])]
+        except Exception as e:  # noqa: BLE001
+            raise EmbeddingError(f"Rerank failed ({type(e).__name__})", retryable=False) from None
+        if len(out) != len(docs):
+            raise EmbeddingError("Reranker returned a wrong number of scores", retryable=False)
+        return out
+
+
+_reranker: Reranker | None = None
+_reranker_lock = threading.Lock()
+
+
+def get_reranker() -> Reranker | None:
+    """The shared local reranker, or None when disabled in config or running tests (ENV=test)."""
+    global _reranker
+    s = get_settings()
+    if s.env == "test" or not s.rerank_enabled:
+        return None
+    with _reranker_lock:
+        if _reranker is None:
+            _reranker = LocalReranker()
+        return _reranker
+
+
 def get_embedder() -> Embedder:
     s = get_settings()
     if s.env == "test":

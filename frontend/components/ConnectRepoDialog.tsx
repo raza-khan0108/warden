@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
-import { API } from "../lib/api";
+import { API, apiFetch } from "../lib/api";
 import type { GithubRepo, RepoOut } from "../lib/repos";
 import { Dialog } from "./Dialog";
 import { Button, ButtonLink } from "./Button";
@@ -27,7 +27,7 @@ export function ConnectRepoDialog({
 
   useEffect(() => {
     let live = true;
-    fetch(`${API}/orgs/${orgId}/github/repos`, { credentials: "include" })
+    apiFetch(`${API}/orgs/${orgId}/github/repos`, { credentials: "include" })
       .then(async (r) => {
         if (!live) return;
         if (r.status === 409) setNotConnected(true);
@@ -44,7 +44,7 @@ export function ConnectRepoDialog({
     setFormError(null);
     setBusyId(g.github_repo_id);
     try {
-      const r = await fetch(`${API}/orgs/${orgId}/repos`, {
+      const r = await apiFetch(`${API}/orgs/${orgId}/repos`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },

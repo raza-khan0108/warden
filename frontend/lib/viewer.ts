@@ -1,4 +1,4 @@
-import { API } from "./api";
+import { API, apiFetch } from "./api";
 
 export type FileOut = {
   path: string;
@@ -50,6 +50,9 @@ export type GraphOut = {
   truncated: boolean;
   total_modules: number;
   total_edges: number;
+  limit?: number;
+  max_limit?: number;
+  can_show_more?: boolean;
   nodes: GraphNodeOut[];
   edges: GraphEdgeOut[];
   folders: GraphFolderOut[];
@@ -102,7 +105,7 @@ async function getJson<T>(
 ): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(url, { credentials: "include", signal, ...init });
+    res = await apiFetch(url, { credentials: "include", signal, ...init });
   } catch (e) {
     if ((e as Error).name === "AbortError") throw e;
     throw new ViewerError("other", 0, "Could not reach the server.");
@@ -132,8 +135,30 @@ export const fetchBlame = (orgId: string, repoId: string, path: string, sha: str
 export const fetchDiagram = (orgId: string, repoId: string, signal?: AbortSignal) =>
   getJson<DiagramOut>(`${API}/orgs/${orgId}/repos/${repoId}/diagram`, signal);
 
-export const fetchGraph = (orgId: string, repoId: string, signal?: AbortSignal) =>
-  getJson<GraphOut>(`${API}/orgs/${orgId}/repos/${repoId}/graph`, signal);
+export type GraphStatus = "building" | "ready" | "failed";
+export type GraphResponse = {
+  status: GraphStatus;
+  stale: boolean;
+  sha: string;
+  graph_sha: string | null;
+  graph: GraphOut | null;
+  error: string | null;
+  default_limit: number;
+  max_limit: number;
+};
+
+export const fetchGraph = (
+  orgId: string,
+  repoId: string,
+  opts: { limit?: number; retry?: boolean } = {},
+  signal?: AbortSignal,
+) => {
+  const qs = new URLSearchParams();
+  if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+  if (opts.retry) qs.set("retry", "true");
+  const s = qs.toString();
+  return getJson<GraphResponse>(`${API}/orgs/${orgId}/repos/${repoId}/graph${s ? `?${s}` : ""}`, signal);
+};
 
 /** POST; 409 means the repo is private and no allowed provider exists, so it maps to "private". */
 export const fetchOverview = (orgId: string, repoId: string, signal?: AbortSignal) =>

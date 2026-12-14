@@ -31,7 +31,10 @@ const TABS = [
   { value: "blame", label: "Blame" },
 ];
 
-const HIGHLIGHT = { backgroundColor: "color-mix(in srgb, var(--accent) 22%, transparent)" };
+// Cited lines: accent tint at 15% plus a 3px solid accent bar on the left edge.
+// Non-cited lines carry a transparent bar so line text stays aligned.
+const LINE = "flex border-l-[3px] ";
+const lineClass = (on: boolean) => LINE + (on ? "border-accent bg-accent/15" : "border-transparent");
 
 function errText(e: unknown, what: string): string {
   if (e instanceof ViewerError) {
@@ -124,9 +127,7 @@ export function CodeViewerDialog({ target, onClose }: { target: ViewerTarget; on
           </Button>
         </div>
 
-        <div className="self-start rounded-pill bg-bg-dark p-xs">
-          <SegmentedControl label="Viewer mode" options={TABS} value={tab} onChange={changeTab} />
-        </div>
+        <SegmentedControl tone="dark" label="Viewer mode" options={TABS} value={tab} onChange={changeTab} />
 
         {file?.stale && (
           <p role="status" className="rounded-field bg-bg-hatch px-md py-sm text-sm text-muted">
@@ -155,8 +156,7 @@ export function CodeViewerDialog({ target, onClose }: { target: ViewerTarget; on
                   ref={n === startLine ? hl : undefined}
                   data-line={n}
                   data-highlight={on ? "true" : undefined}
-                  style={on ? HIGHLIGHT : undefined}
-                  className="flex"
+                  className={lineClass(on)}
                 >
                   <span className="w-12 shrink-0 select-none px-sm text-right text-muted">{n}</span>
                   <span className="whitespace-pre pr-md">{ln || " "}</span>
@@ -246,9 +246,8 @@ function BlameView({
             {Array.from({ length: r.end_line - r.start_line + 1 }, (_, i) => r.start_line + i).map((n) => (
               <div
                 key={n}
-                style={inRange(n) ? HIGHLIGHT : undefined}
                 data-highlight={inRange(n) ? "true" : undefined}
-                className="flex"
+                className={lineClass(inRange(n))}
               >
                 <span className="w-12 shrink-0 select-none px-sm text-right text-muted">{n}</span>
                 <span className="whitespace-pre pr-md">{lines[n - 1] || " "}</span>

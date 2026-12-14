@@ -54,6 +54,22 @@ def get_file(
         .order_by(Document.source_type)  # 'code' sorts before 'doc'
     )
     if doc is None or doc.content is None:
+        ext = db.scalar(
+            select(Document).where(
+                Document.org_id == org_id,
+                Document.repository_id == repo.id,
+                Document.path == path,
+                Document.source_type.in_(("issue", "pr")),
+                Document.url.is_not(None),
+            )
+        )
+        if ext is not None and ext.url and ext.url.startswith("https://"):
+            return {
+                "path": ext.path, "sha": ext.commit_sha or repo.last_indexed_sha,
+                "content": "", "language": None, "line_count": 0, "stale": False,
+                "repo": repo.full_name, "source_type": ext.source_type, "url": ext.url,
+                "title": ext.title,
+            }
         raise ViewerError(404, "File not found")
     doc_sha = doc.commit_sha or repo.last_indexed_sha
     stale = doc_sha is None or not _same_sha(sha, doc_sha)

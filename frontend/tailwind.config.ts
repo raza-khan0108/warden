@@ -17,7 +17,15 @@ const config: Config = {
         danger: "var(--danger)",
         overlay: "var(--overlay)",
         line: "var(--border-soft)",
-        accent: { DEFAULT: "var(--accent)", hover: "var(--accent-hover)" },
+        accent: {
+          // Function form so `bg-accent/15` works with a CSS-variable colour;
+          // without an opacity modifier it renders exactly var(--accent).
+          DEFAULT: (({ opacityValue }: { opacityValue?: string }) =>
+            opacityValue === undefined || opacityValue === "1"
+              ? "var(--accent)"
+              : `color-mix(in srgb, var(--accent) calc(${opacityValue} * 100%), transparent)`) as unknown as string,
+          hover: "var(--accent-hover)",
+        },
         ink: "var(--text-dark)",
         light: "var(--text-light)",
         chip: { blue: "var(--chip-blue)", green: "var(--chip-green)" },
@@ -34,7 +42,7 @@ const config: Config = {
         field: "var(--radius-field)",
         pill: "var(--radius-pill)",
       },
-      fontFamily: { sans: ["var(--font-sans)"] },
+      fontFamily: { sans: ["var(--font-sans)"], mono: ["var(--font-mono)"] },
       spacing: {
         xs: "var(--space-xs)",
         sm: "var(--space-sm)",

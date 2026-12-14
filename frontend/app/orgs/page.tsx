@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { API } from "../../lib/api";
+import { API, apiFetch } from "../../lib/api";
 import { DarkHeader } from "../../components/DarkHeader";
 import { Panel } from "../../components/Panel";
 import { ListRow } from "../../components/ListRow";
@@ -21,7 +21,7 @@ export default function OrgsPage() {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => {
-    fetch(`${API}/orgs`, { credentials: "include" })
+    apiFetch(`${API}/orgs`, { credentials: "include" })
       .then((r) => {
         if (r.status === 401) {
           setSignedOut(true);

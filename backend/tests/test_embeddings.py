@@ -253,3 +253,34 @@ def test_local_embedder_sorts_by_length_and_restores_order():
     out = e.embed(["abcdefghij", "a", "abc", "ab"])
     assert [v[0] for v in out] == [5.0, 1.0, 3.0, 2.0]  # original order, capped at 5 chars
     assert [len(t) for b in fm.seen for t in b] == [1, 2, 3, 5]  # batches go short -> long
+
+
+def test_local_reranker_scores_and_caps_input():
+    from app.services.embeddings import EmbeddingError, LocalReranker
+
+    seen = {}
+
+    class M:
+        def rerank(self, query, docs):
+            seen["docs"] = docs
+            return iter([0.5, -1.0][: len(docs)])
+
+    r = LocalReranker("m", cache_dir=None, model=M(), max_chars=5)
+    assert r.score("q", ["abcdefgh", "x"]) == [0.5, -1.0]
+    assert seen["docs"] == ["abcde", "x"]
+    assert r.score("q", []) == []
+
+    class Short:
+        def rerank(self, q, d):
+            return iter([1.0])
+
+    with pytest.raises(EmbeddingError):
+        LocalReranker("m", model=Short()).score("q", ["a", "b"])
+
+    class Bad:
+        def rerank(self, q, d):
+            raise RuntimeError("secret text")
+
+    with pytest.raises(EmbeddingError) as ei:
+        LocalReranker("m", model=Bad()).score("q", ["a"])
+    assert "secret" not in str(ei.value)

@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useId, useRef, useState } from "react";
-import { API } from "../lib/api";
+import { API, apiFetch } from "../lib/api";
 import { NAME_MAX, SLUG_MAX, isSubmittableSlug, slugRules, slugify } from "../lib/slug";
 import { Dialog } from "./Dialog";
 import { Button, ButtonLink } from "./Button";
@@ -56,7 +56,7 @@ export function CreateOrgDialog({
     setSlugError(null);
     setSubmitting(true);
     try {
-      const r = await fetch(`${API}/orgs`, {
+      const r = await apiFetch(`${API}/orgs`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },

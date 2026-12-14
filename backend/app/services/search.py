@@ -14,11 +14,14 @@ from dataclasses import dataclass
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.services.embeddings import Embedder, get_embedder
+from app.config import get_settings
+from app.services.embeddings import Embedder, EmbeddingError, Reranker, get_embedder, get_reranker
 
 log = logging.getLogger(__name__)
 
-RRF_K = 60
+RRF_K = 10  # tuned on the tune split (C1 step 2); was 60
+VEC_WEIGHT = 1.0
+FTS_WEIGHT = 0.75  # vector leg weight stays 1.0
 LEG_LIMIT = 50
 MAX_QUERY_CHARS = 2000
 MAX_TERMS = 40
@@ -73,6 +76,7 @@ class SearchHit:
     fts_rank: int | None  # 1-based position in the FTS leg, None if no FTS match
     distance: float | None  # cosine distance, None if not in the vector leg
     fts_match: bool = False
+    rerank_score: float | None = None  # cross-encoder score when reranking ran
 
 
 def query_terms(query: str) -> list[str]:
@@ -121,6 +125,13 @@ def _filters(repository_id, path_prefix, source_types) -> tuple[str, dict]:
     return sql, params
 
 
+def get_reranker_forced() -> Reranker:
+    """A reranker even when RERANK_ENABLED is off (explicit per-call rerank=True, e.g. the eval)."""
+    from app.services.embeddings import LocalReranker
+
+    return LocalReranker()
+
+
 def hybrid_search(
     db: Session,
     org_id: uuid.UUID,
@@ -131,6 +142,11 @@ def hybrid_search(
     path_prefix: str | None = None,
     source_types: list[str] | tuple[str, ...] | None = None,
     embedder: Embedder | None = None,
+    rrf_k: int | None = None,
+    vec_weight: float | None = None,
+    fts_weight: float | None = None,
+    rerank: bool | None = None,
+    reranker: Reranker | None = None,
 ) -> list[SearchHit]:
     query = query.strip()[:MAX_QUERY_CHARS]
     if not query or k < 1:
@@ -192,13 +208,21 @@ def hybrid_search(
         ctes.append("fts AS (SELECT NULL::uuid AS id, NULL::float8 AS rank, NULL::bigint AS rn "
                     "WHERE false)")
     params["leg"] = LEG_LIMIT
-    params["k"] = k
-    params["rrf_k"] = RRF_K
+    if rerank is None:
+        rerank = get_settings().rerank_enabled
+    reranker = (reranker or get_reranker()) if rerank else None
+    if rerank and reranker is None and get_settings().env != "test":
+        reranker = get_reranker_forced()
+    fetch = max(k, get_settings().rerank_top_n) if reranker is not None else k
+    params["k"] = fetch
+    params["rrf_k"] = RRF_K if rrf_k is None else rrf_k
+    params["wv"] = VEC_WEIGHT if vec_weight is None else vec_weight
+    params["wf"] = FTS_WEIGHT if fts_weight is None else fts_weight
 
     sql = (
         "WITH " + ", ".join(ctes) + ", merged AS ("
         "SELECT coalesce(v.id, f.id) AS id, v.rn AS vec_rank, f.rn AS fts_rank, v.dist AS dist, "
-        "coalesce(1.0 / (:rrf_k + v.rn), 0) + coalesce(1.0 / (:rrf_k + f.rn), 0) AS rrf "
+        "coalesce(:wv / (:rrf_k + v.rn), 0) + coalesce(:wf / (:rrf_k + f.rn), 0) AS rrf "
         "FROM vec v FULL OUTER JOIN fts f ON f.id = v.id) "
         "SELECT c.id, c.document_id, d.repository_id, r.full_name, d.path, "
         "coalesce(d.commit_sha, r.last_indexed_sha) AS sha, c.start_line, c.end_line, c.symbol, "
@@ -221,5 +245,15 @@ def hybrid_search(
         )
         for r in rows
     ]
+    if reranker is not None and len(hits) > 1:
+        try:
+            scores = reranker.score(query, [h.text for h in hits])
+        except EmbeddingError:
+            log.warning("rerank failed; keeping fused order")
+        else:
+            for h, sc in zip(hits, scores, strict=True):
+                h.rerank_score = sc
+            hits.sort(key=lambda h: (-(h.rerank_score or 0.0), -h.rrf, str(h.chunk_id)))
+    hits = hits[:k]
     log.info("hybrid_search org=%s hits=%d vec=%s fts=%s", org_id, len(hits), use_vec, use_fts)
     return hits

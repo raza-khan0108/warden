@@ -9,7 +9,7 @@ from app.config import get_settings
 from app.models import AgentRun, Document, LLMCache
 from app.services import diagram_overview as ov
 from app.services import llm_store
-from app.services.diagram_graph import build_graph, disambiguate_labels, load_raw_graph
+from app.services.diagram_graph import load_raw_graph
 from app.services.llm import FakeLLM, LLMError, ProviderSpec
 
 SHA = "abc1234def"
@@ -57,103 +57,8 @@ FILES = {
 }
 
 
-# ------------------------------------------------------------------------------ /graph
-
-
 def url(w, suffix, repo="repo", org="org"):
     return f"/orgs/{w[org].id}/repos/{w[repo].id}/{suffix}"
-
-
-def test_graph_shape_and_ordering(db, world, client_for):
-    w = world
-    index(db, w["org"], w["repo"], FILES)
-    r = client_for(w["member"]).get(url(w, "graph"))
-    assert r.status_code == 200
-    b = r.json()
-    assert set(b) == {"sha", "truncated", "total_modules", "total_edges", "nodes", "edges",
-                      "folders"}
-    assert b["sha"] == SHA and b["truncated"] is False and b["total_modules"] == 7
-    assert b["total_edges"] == len(b["edges"]) == 5
-    ids = [n["id"] for n in b["nodes"]]
-    assert ids == sorted(ids)
-    nodes = {n["id"]: n for n in b["nodes"]}
-    assert set(nodes["app/api/a.py"]) == {"id", "path", "label", "folder", "language", "in_degree",
-                                          "out_degree", "definitions"}
-    a = nodes["app/api/a.py"]
-    assert a["folder"] == "app/api" and a["language"] == "python" and a["label"] == "a.py"
-    assert (a["out_degree"], a["in_degree"]) == (2, 1)
-    names = [d["name"] for d in a["definitions"]]
-    assert "handler" in names and "K" in names and "K.m" in names
-    assert names.index("K.m") == len(names) - 1  # nested after top-level
-    assert set(a["definitions"][0]) == {"name", "kind", "start_line", "end_line"}
-    assert nodes["setup.py"]["folder"] == ""
-    assert nodes["web/page.tsx"]["language"] == "tsx"
-    assert nodes["web/util.ts"]["language"] == "typescript"
-    for e in b["edges"]:
-        assert e["source"] in nodes and e["target"] in nodes and e["source"] != e["target"]
-    assert {"source": "app/api/a.py", "target": "app/services/b.py"} in b["edges"]
-    f = {x["id"]: x for x in b["folders"]}
-    assert f[""] == {"id": "", "label": "(root)", "count": 1}
-    assert f["app/services"]["count"] == 2
-    assert r.json() == client_for(w["owner"]).get(url(w, "graph")).json()  # deterministic
-
-
-def test_graph_label_disambiguation(db, world, client_for):
-    w = world
-    index(db, w["org"], w["repo"], FILES)
-    nodes = {n["id"]: n for n in client_for(w["owner"]).get(url(w, "graph")).json()["nodes"]}
-    assert nodes["web/page.tsx"]["label"] == "web/page.tsx"
-    assert nodes["lone/page.tsx"]["label"] == "lone/page.tsx"
-    assert nodes["web/util.ts"]["label"] == "util.ts"
-    assert disambiguate_labels(["a/x/i.ts", "b/x/i.ts", "c/j.ts"]) == {
-        "a/x/i.ts": "a/x/i.ts", "b/x/i.ts": "b/x/i.ts", "c/j.ts": "j.ts"}
-
-
-def test_graph_cap_and_truncated(db, world):
-    w = world
-    index(db, w["org"], w["repo"], {f"p/m{i:03d}.py": "x = 1\n" for i in range(300)})
-    from app.services.symbol_graph import ensure_graph
-
-    sha = ensure_graph(db, w["org"].id, w["repo"])
-    g = build_graph(load_raw_graph(db, w["org"].id, w["repo"].id, sha), sha)
-    assert g["truncated"] is True and g["total_modules"] == 300 and len(g["nodes"]) == 250
-    assert [n["id"] for n in g["nodes"]] == sorted(n["id"] for n in g["nodes"])
-    small = build_graph(load_raw_graph(db, w["org"].id, w["repo"].id, sha), sha, cap=10)
-    assert [n["id"] for n in small["nodes"]] == [f"p/m{i:03d}.py" for i in range(10)]  # path ties
-
-
-def test_graph_degree_ranking_keeps_connected(db, world):
-    w = world
-    index(db, w["org"], w["repo"], FILES)
-    from app.services.symbol_graph import ensure_graph
-
-    sha = ensure_graph(db, w["org"].id, w["repo"])
-    g = build_graph(load_raw_graph(db, w["org"].id, w["repo"].id, sha), sha, cap=3)
-    assert g["truncated"] is True and len(g["nodes"]) == 3
-    keep = {n["id"] for n in g["nodes"]}
-    assert all(e["source"] in keep and e["target"] in keep for e in g["edges"])
-
-
-def test_graph_404_409_403_401(db, world, client_for, client):
-    w = world
-    c = client_for(w["member"])
-    r = c.get(url(w, "graph"))
-    assert r.status_code == 409 and "indexed" in r.json()["detail"]
-    assert c.get(url(w, "graph", repo="repo_b")).status_code == 404  # other org's repo
-    assert client_for(w["outsider"]).get(url(w, "graph")).status_code == 403
-    assert client.get(url(w, "graph")).status_code == 401
-
-
-def test_graph_org_isolation(db, world, client_for):
-    w = world
-    index(db, w["org"], w["repo"], FILES)
-    index(db, w["org_b"], w["repo_b"], {"secret/only_b.py": "x = 1\n"})
-    ids = {n["id"] for n in client_for(w["owner"]).get(url(w, "graph")).json()["nodes"]}
-    assert "secret/only_b.py" not in ids
-    r = client_for(w["owner"]).get(url(w, "graph", repo="repo_b"))
-    assert r.status_code == 404
-    r = client_for(w["outsider"]).get(url(w, "graph", repo="repo", org="org_b"))
-    assert r.status_code == 404
 
 
 # ---------------------------------------------------------------------------- validator

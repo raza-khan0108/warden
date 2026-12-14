@@ -47,6 +47,7 @@
 
   /* Type */
   --font-sans: var(--font-jakarta), "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; /* code viewer */
 
   /* Spacing scale */
   --space-xs: 8px;

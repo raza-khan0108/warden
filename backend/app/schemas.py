@@ -179,6 +179,11 @@ class ChatRequest(BaseModel):
         default=None, description="Restrict retrieval to one repository of the org"
     )
     message: str = Field(min_length=1, max_length=4000, description="The user's question")
+    source_types: list[Literal["code", "doc", "issue", "pr"]] | None = Field(
+        default=None,
+        description="Kinds of source to retrieve. Default (omitted/empty): code and doc only; "
+        "add issue and/or pr to include GitHub issues / pull requests",
+    )
 
 
 class CitationOut(BaseModel):
@@ -189,6 +194,14 @@ class CitationOut(BaseModel):
     repository_id: uuid.UUID
     repo: str = Field(description="Repository full name (owner/name)")
     chunk_id: uuid.UUID
+    source_type: str = Field(
+        default="code", description="code | doc | issue | pr (default for older messages)"
+    )
+    url: str | None = Field(
+        default=None,
+        description="GitHub html_url for issue/pr citations (open it instead of the file "
+        "viewer); null for code/doc",
+    )
 
 
 class MessageOut(BaseModel):
@@ -225,6 +238,13 @@ class FileOut(BaseModel):
         description="True when the requested sha differs from the indexed commit of this file"
     )
     repo: str = Field(description="Repository full name (owner/name)")
+    source_type: str = Field(default="code", description="code | doc | issue | pr")
+    url: str | None = Field(
+        default=None,
+        description="Set for issue/pr paths: GitHub html_url (content is empty, nothing to show "
+        "in the viewer; link out instead)",
+    )
+    title: str | None = Field(default=None, description="Issue/PR title when url is set")
 
 
 class BlameRangeOut(BaseModel):
@@ -281,9 +301,31 @@ class GraphOut(BaseModel):
     truncated: bool = Field(description="True when more modules exist than were returned")
     total_modules: int
     total_edges: int
+    limit: int = Field(description="Node cap applied to this response")
+    max_limit: int = Field(description="Largest `limit` the server accepts (hard max)")
+    can_show_more: bool = Field(
+        description="True when raising `limit` (up to max_limit) would return more nodes"
+    )
     nodes: list[GraphNodeOut]
     edges: list[GraphEdgeOut] = Field(description="Internal imports only; both ends are nodes")
     folders: list[GraphFolderOut]
+
+
+class GraphStatusOut(BaseModel):
+    """Poll envelope for the cached import graph (built by a Celery job)."""
+
+    status: Literal["building", "ready", "failed"]
+    stale: bool = Field(
+        description="True when `graph` is for an older commit than `sha` while a rebuild runs"
+    )
+    sha: str = Field(description="The repository's current indexed commit")
+    graph_sha: str | None = Field(default=None, description="Commit `graph` was built for")
+    graph: GraphOut | None = Field(
+        default=None, description="Present when ready, or stale while building/failed"
+    )
+    error: str | None = Field(default=None, description="Short reason when status is failed")
+    default_limit: int
+    max_limit: int
 
 
 class OverviewOut(BaseModel):

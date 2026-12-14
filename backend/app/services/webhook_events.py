@@ -7,9 +7,11 @@ after that, every query uses the matched row's own org_id.
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.models import IngestionJob, Repository
@@ -55,7 +57,60 @@ def _queued_duplicate(db: Session, repo: Repository, kind: str, payload: dict[st
     return any(j.payload == payload for j in queued)
 
 
-def _enqueue_dedup(db: Session, repo: Repository, kind: str, payload: dict[str, Any]) -> bool:
+def _insert_job_once(db: Session, repo: Repository, kind: str, payload: dict[str, Any],
+                     delivery_id: str) -> IngestionJob | None:
+    """INSERT ... ON CONFLICT DO NOTHING on the unique (repository_id, dedupe_key) index.
+
+    Atomic: two concurrent identical deliveries race on the index, exactly one row wins and
+    only the winner is enqueued. Returns the new job, or None if this delivery already ran.
+    """
+    stmt = (
+        pg_insert(IngestionJob.__table__)
+        .values(
+            id=uuid.uuid4(), org_id=repo.org_id, repository_id=repo.id, kind=kind,
+            status="queued", attempts=0, payload=payload, dedupe_key=delivery_id,
+        )
+        .on_conflict_do_nothing(
+            index_elements=["repository_id", "dedupe_key"],
+            index_where=text("dedupe_key IS NOT NULL"),
+        )
+        .returning(IngestionJob.id)
+    )
+    job_id = db.execute(stmt).scalar()
+    db.commit()
+    if job_id is None:
+        return None
+    job = db.scalar(
+        select(IngestionJob).where(IngestionJob.id == job_id, IngestionJob.org_id == repo.org_id)
+    )
+    _dispatch(db, job)
+    return job
+
+
+def _dispatch(db: Session, job: IngestionJob) -> None:
+    """Hand a committed job to Celery; a broker failure must not leave it queued forever."""
+    from app.workers.tasks import run_ingestion_job  # local import avoids cycles
+
+    try:
+        run_ingestion_job.delay(str(job.id), str(job.org_id))
+    except Exception:  # noqa: BLE001 - broker unavailable after the row was committed
+        db.rollback()
+        db.execute(
+            update(IngestionJob)
+            .where(IngestionJob.id == job.id, IngestionJob.org_id == job.org_id)
+            # Free the dedupe key so a GitHub "Redeliver" (same delivery id) can enqueue again.
+            .values(status="failed", error="could not hand the job to the worker queue",
+                    dedupe_key=None)
+        )
+        db.commit()
+        log.exception("failed to enqueue webhook job %s", job.id)
+
+
+def _enqueue_dedup(db: Session, repo: Repository, kind: str, payload: dict[str, Any],
+                   delivery_id: str | None = None) -> bool:
+    if delivery_id:
+        return _insert_job_once(db, repo, kind, payload, delivery_id) is not None
+    # No delivery id (should not happen from GitHub): best-effort payload comparison.
     if _queued_duplicate(db, repo, kind, payload):
         return False
     repo_svc.enqueue(db, repo.org_id, repo.id, kind, payload)
@@ -96,7 +151,13 @@ def _from_compare(files: list[dict[str, Any]]) -> tuple[set[str], set[str]]:
     return changed, removed
 
 
-def handle_push(db: Session, payload: dict[str, Any]) -> str:
+def _enqueue_full(db: Session, repo: Repository, sha: str, delivery_id: str | None) -> bool:
+    if repo_svc.has_active_job(db, repo.org_id, repo.id):
+        return False
+    return _enqueue_dedup(db, repo, "full", {"sha": sha}, delivery_id)
+
+
+def handle_push(db: Session, payload: dict[str, Any], delivery_id: str | None = None) -> str:
     ref, after, before = payload.get("ref"), payload.get("after"), payload.get("before")
     if not isinstance(ref, str) or not isinstance(after, str):
         raise MalformedPayload("missing ref/after")
@@ -123,13 +184,11 @@ def handle_push(db: Session, payload: dict[str, Any]) -> str:
                 changed, removed = _from_compare(client.compare(repo.full_name, before, after))
             except (GitHubError, repo_svc.RepoError, KeyError, TypeError) as exc:
                 log.warning("push compare failed for repo %s: %s", repo.id, exc)
-                if not repo_svc.has_active_job(db, repo.org_id, repo.id):
-                    repo_svc.enqueue(db, repo.org_id, repo.id, "full", {"sha": after})
+                if _enqueue_full(db, repo, after, delivery_id):
                     handled = True
                 continue
         else:  # new branch / no base to compare with: reconcile everything
-            if not repo_svc.has_active_job(db, repo.org_id, repo.id):
-                repo_svc.enqueue(db, repo.org_id, repo.id, "full", {"sha": after})
+            if _enqueue_full(db, repo, after, delivery_id):
                 handled = True
             continue
 
@@ -138,7 +197,7 @@ def handle_push(db: Session, payload: dict[str, Any]) -> str:
         if not paths and not gone:
             continue
         job_payload = {"sha": after, "paths": paths, "removed": gone}
-        if _enqueue_dedup(db, repo, "incremental", job_payload):
+        if _enqueue_dedup(db, repo, "incremental", job_payload, delivery_id):
             handled = True
     return "handled" if handled else "ignored"
 
@@ -151,7 +210,8 @@ def _number(obj: Any) -> int | None:
     return n if n > 0 else None
 
 
-def handle_issue_event(db: Session, event: str, payload: dict[str, Any]) -> str:
+def handle_issue_event(db: Session, event: str, payload: dict[str, Any],
+                       delivery_id: str | None = None) -> str:
     github_repo_id = _repo_id(payload)
     extra: dict[str, Any] = {}
     if event == "pull_request":
@@ -167,6 +227,6 @@ def handle_issue_event(db: Session, event: str, payload: dict[str, Any]) -> str:
 
     handled = False
     for repo in _connected_repos(db, github_repo_id):
-        if _enqueue_dedup(db, repo, "issues", {"numbers": [number], **extra}):
+        if _enqueue_dedup(db, repo, "issues", {"numbers": [number], **extra}, delivery_id):
             handled = True
     return "handled" if handled else "ignored"

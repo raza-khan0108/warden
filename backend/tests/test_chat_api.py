@@ -70,6 +70,8 @@ def test_event_order_headers_and_persistence(db, client_for, world, llm):
             "repository_id": str(repo.id),
             "repo": "acme/app",
             "chunk_id": str(chunk.id),
+            "source_type": "code",
+            "url": None,
         }
     ]
     streamed = "".join(d["text"] for e, d in events if e == "delta")
@@ -290,3 +292,83 @@ def test_logs_do_not_contain_question_or_text(db, client_for, world, llm, caplog
 
 def test_embedder_name_matches(world):
     assert EMB.name  # sanity: add_chunk uses the same fake embedder as the service default
+
+
+# ---- C2: default source types, issue/PR urls, typed errors ----------------------------------
+
+
+def test_default_excludes_issues_and_prs_unless_asked(db, client_for, world, llm, monkeypatch):
+    owner, org, repo = world
+    seen = []
+    real = chat_svc.hybrid_search
+
+    def spy(*a, **kw):
+        seen.append(kw.get("source_types"))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(chat_svc, "hybrid_search", spy)
+    seed(db, org, repo)
+    seed(db, org, repo, path="issues/5", body="webhook signature issue", source_type="issue")
+    c = client_for(owner)
+    ask(c, org)
+    assert seen[-1] == ("code", "doc")
+    ask(c, org, source_types=["code", "doc", "issue", "pr"])
+    assert set(seen[-1]) == {"code", "doc", "issue", "pr"}
+    assert ask(c, org, source_types=["nope"]).status_code == 422
+
+
+def test_issue_citation_carries_github_url(db, client_for, world, llm):
+    owner, org, repo = world
+    ch = seed(db, org, repo, path="issues/5", body="webhook signature issue", source_type="issue")
+    from app.models import Document
+
+    doc = db.get(Document, ch.document_id)
+    doc.url = "https://github.com/o/r/issues/5"
+    db.commit()
+    llm.responses = [f"See [issues/5@{SHA[:7]}:1-5]"]
+    r = ask(client_for(owner), org, source_types=["issue"])
+    cit = [d for e, d in parse_sse(r.text) if e == "citations"][0]["citations"][0]
+    assert cit["url"] == "https://github.com/o/r/issues/5" and cit["source_type"] == "issue"
+
+
+def test_error_frame_has_stable_code(db, client_for, world, llm):
+    owner, org, repo = world
+    seed(db, org, repo)
+    llm.responses = [LLMError("nothing", "no_provider")]
+    ev = dict(parse_sse(ask(client_for(owner), org).text))
+    assert ev["error"]["code"] == "no_provider" and ev["error"]["retryable"] is False
+    llm.responses = [LLMError("busy", "no_provider", retryable=True)]
+    ev = dict(parse_sse(ask(client_for(owner), org).text))
+    assert ev["error"]["code"] == "providers_unavailable" and ev["error"]["retryable"] is True
+    llm.responses = [LLMError("LLM rate limited", "rate_limit", retryable=True)]
+    ev = dict(parse_sse(ask(client_for(owner), org).text))
+    assert ev["error"]["code"] == "rate_limited"
+
+
+def test_budget_exceeded_http_has_code(db, client_for, world, llm, monkeypatch):
+    from app.config import get_settings
+    from app.services import llm_store
+
+    owner, org, repo = world
+    seed(db, org, repo)
+    monkeypatch.setenv("ORG_DAILY_TOKEN_BUDGET", "5")
+    get_settings.cache_clear()
+    try:
+        llm_store.add_usage(db, org.id, 100, 100)
+        r = ask(client_for(owner), org)
+        assert r.status_code == 429
+        j = r.json()
+        assert j["code"] == "token_budget_exceeded" and j["detail"].startswith("token_budget")
+        assert "reset_at" in j
+    finally:
+        monkeypatch.delenv("ORG_DAILY_TOKEN_BUDGET")
+        get_settings.cache_clear()
+
+
+def test_not_found_and_mismatch_codes(db, client_for, world, llm):
+    owner, org, repo = world
+    r = ask(client_for(owner), org, conversation_id=str(uuid.uuid4()))
+    assert r.status_code == 404 and r.json()["code"] == "not_found"
+    add_chunk(db, org, repo, "a.py", "webhook", model="voyage-code-3", sha=SHA)
+    r = ask(client_for(owner), org)
+    assert r.status_code == 409 and r.json()["code"] == "embedding_mismatch"

@@ -114,3 +114,39 @@ def test_end_to_end(db, make_user, make_org, make_repo, tmp_path, capsys):
 def test_main_errors(capsys):
     assert ev.main(["--org", str(uuid.uuid4()), "--cases", "/no/such.jsonl"]) == 2
     assert "not found" in capsys.readouterr().err
+
+
+def test_cases_have_split_and_enough_heldout():
+    cases = ev.load_cases()
+    held = ev.select_split(cases, "heldout")
+    tune = ev.select_split(cases, "tune")
+    assert len(held) >= 12 and len(tune) >= 18
+    assert len(held) + len(tune) == len(cases)
+    assert not {c["id"] for c in held} & {c["id"] for c in tune}
+
+
+def test_bad_split_rejected(tmp_path):
+    p = tmp_path / "c.jsonl"
+    p.write_text('{"id":"a","question":"q","expected_path":"x","split":"nope"}\n')
+    with pytest.raises(ev.CasesError, match="split"):
+        ev.load_cases(p)
+
+
+def test_run_reports_recall_at_ks(db, make_user, make_org, make_repo):
+    owner = make_user()
+    org = make_org(owner)
+    repo = make_repo(org)
+    from app.models import Chunk, Document
+
+    doc = Document(org_id=org.id, repository_id=repo.id, source_type="code", path="svc/a.py",
+                   content_hash="h", commit_sha="a" * 40)
+    db.add(doc)
+    db.flush()
+    db.add(Chunk(org_id=org.id, document_id=doc.id, text="alpha beta", symbol="alpha",
+                 start_line=1, end_line=2, embedding=EMB.embed(["alpha beta"])[0],
+                 embedding_model=EMB.name))
+    db.commit()
+    rep = ev.run(db, org.id, [{"id": "x", "question": "alpha beta", "expected_path": "svc/a.py"}],
+                 k=1, ks=(1, 5), embedder=EMB)
+    assert rep["recall"] == {"1": 1.0, "5": 1.0}
+    assert "recall @1=100.0%" in ev.format_report(rep)

@@ -64,8 +64,11 @@ def test_file_ok_and_stale(db, client_for, world):
         "content": "l1\nl2\nl3\n",
         "language": "python",
         "line_count": 3,
-        "stale": False,
         "repo": "acme/app",
+        "stale": False,
+        "source_type": "code",
+        "url": None,
+        "title": None,
     }
     r = c.get(url(org, repo, "file"), params={"path": "a/b.py", "sha": SHA[:7]})
     assert r.json()["stale"] is False
@@ -97,6 +100,42 @@ def test_issue_documents_are_not_served(db, client_for, world):
     )
     db.commit()
     r = client_for(owner).get(url(org, repo, "file"), params={"path": "issues/1", "sha": SHA})
+    assert r.status_code == 404  # no url stored: nothing to link to
+
+
+def test_issue_and_pr_return_github_url_not_404(db, client_for, world):
+    owner, org, repo = world
+    for st, path, u in (
+        ("issue", "issues/7", "https://github.com/o/r/issues/7"),
+        ("pr", "pulls/8", "https://github.com/o/r/pull/8"),
+        ("issue", "issues/9", "javascript:alert(1)"),
+    ):
+        db.add(Document(org_id=org.id, repository_id=repo.id, source_type=st, path=path,
+                        content_hash="h", url=u, title="T", body="secret body"))
+    db.commit()
+    c = client_for(owner)
+    r = c.get(url(org, repo, "file"), params={"path": "issues/7", "sha": SHA})
+    assert r.status_code == 200
+    j = r.json()
+    assert j["url"] == "https://github.com/o/r/issues/7" and j["source_type"] == "issue"
+    assert j["content"] == "" and j["title"] == "T" and "secret" not in r.text
+    r = c.get(url(org, repo, "file"), params={"path": "pulls/8", "sha": SHA})
+    assert r.json()["source_type"] == "pr"
+    # non-https urls are never returned
+    assert c.get(url(org, repo, "file"), params={"path": "issues/9", "sha": SHA}).status_code == 404
+    # code files unchanged
+    r = c.get(url(org, repo, "file"), params={"path": "a/b.py", "sha": SHA})
+    assert r.json()["url"] is None and r.json()["source_type"] == "code"
+
+
+def test_issue_url_is_org_scoped(db, client_for, make_user, make_org, make_repo, world):
+    owner, org, repo = world
+    db.add(Document(org_id=org.id, repository_id=repo.id, source_type="issue", path="issues/1",
+                    content_hash="h", url="https://github.com/o/r/issues/1"))
+    db.commit()
+    other = make_user()
+    org2 = make_org(other)
+    r = client_for(other).get(url(org2, repo, "file"), params={"path": "issues/1", "sha": SHA})
     assert r.status_code == 404
 
 

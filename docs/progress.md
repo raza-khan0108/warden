@@ -33,7 +33,7 @@ CI (`.github/workflows/ci.yml`) is green on `main`.
 
 **Frontend** (`frontend/`): Next 14 + Tailwind, tokens in `theme/tokens.css`, Plus Jakarta Sans.
 Components in `components/` (DarkHeader, Panel, ListRow, EmptyRow, Pill, AvatarChip,
-SegmentedControl, Button, TextField, Dialog, CreateOrgDialog). Pages: `/` (landing), `/orgs`
+SegmentedControl, Button, Dialog, CreateOrgDialog). Pages: `/` (landing), `/orgs`
 (grid, create dialog, install link). 46 vitest tests.
 
 ## Live GitHub App (local dev)
@@ -113,7 +113,7 @@ SegmentedControl, Button, TextField, Dialog, CreateOrgDialog). Pages: `/` (landi
 - **Migrations** `0006` (conversations, messages with citations jsonb + trace_id) and `0007` (blame_cache,
   symbol_graph, agent_runs). All carry `org_id`. `agent_runs.agent_name` is plain text (no FK to `agents`; Week 4 adds it).
   Applied to the dev DB on 2026-12-13.
-- **Search** `services/search.py`: pgvector cosine + `tsv` full-text (identifier-split OR query), RRF k=60, filters
+- **Search** `services/search.py`: pgvector cosine + `tsv` full-text (identifier-split OR query), RRF k=10 with FTS weight 0.75 as of Phase C (was k=60), filters
   org/repo/path/source type. Query embedder must equal stored `chunks.embedding_model` or it raises
   `EmbeddingMismatchError` (HTTP 409). `GET /orgs/{org}/search`.
 - **LLM** `services/llm.py`: `AnthropicProvider` (model `ANTHROPIC_MODEL`, default `claude-sonnet-5-5`) and `FakeLLM`
@@ -346,7 +346,7 @@ It uses the fake LLM, fake writer, test DB, no network.
   uniqueness check in `create_org`. Accepted.
 - The webhook `installation.created` event is acknowledged but does nothing: an install is bound to an
   org only through the signed install callback.
-- `TextField` is still pill-shaped and unused; the dialog inputs use the newer rounded-field style.
+- `TextField` was deleted in Phase C (it broke the Cream input rules); dialogs use their own rounded-field styling.
 - Orgs page has no create-org form test against a real backend in a browser beyond mocked checks.
 - Frontend `/orgs` has no auth redirect (shows a signed-out state instead).
 - AWS/free-tier path is intentionally undecided (see `CLAUDE.md`).
@@ -388,6 +388,70 @@ It uses the fake LLM, fake writer, test DB, no network.
   correctly refused because the App installation covered only `leetcode`; `warden` was then added to the install.
   Script: `backend/scripts/live_github_comment.py` (needs `RUN_LIVE_GITHUB_TEST=1`). The comment is left for the owner to delete.
 - Tests: 978 pass, 1 skipped; ruff clean on app/tests/scripts.
+
+## Pre-Week-5 clearance: Phase C (quality gaps), 2026-12-14, uncommitted
+Dev DB migrated to 0015 and stack rebuilt (backend, worker, frontend) on this code.
+- **C1 retrieval** (migration 0013 `code_tsv`): code-aware full text (whole identifier plus parts for dotted/camelCase),
+  RRF re-tuned to k=10, FTS weight 0.75. Reranker (jina-turbo, ms-marco-L12) and nomic embedder were WORSE on the tune
+  set, so dropped (reranker code stays behind `RERANK_ENABLED=false`, 3-6 s/query on CPU). Voyage not run: column is
+  vector(768), Voyage needs other dims, so a dim migration plus re-embed would be required.
+  Eval set is now 33 cases (18 tune, 15 held-out). Held-out recall@5 67% -> 80%, MRR 0.41 -> 0.52; tune recall@5
+  72% -> 94%. Live run on the dev repo, all 33: recall@1/3/5/10 = 42.4/75.8/87.9/97.0%, MRR@5 0.605. 15 held-out
+  cases is small, so a few points is noise. Persistent misses: chunk-containers, voyage-ratelimit, h-validate-mermaid.
+- **C2 chat:** default source filter code+docs (`source_types` opt-in for issues/PRs), issue/PR citations carry the
+  GitHub https url and open in a new tab, `/file` returns url/title for them instead of a 404, typed error codes
+  (`token_budget_exceeded` + reset_at, `no_provider`, `providers_unavailable`, `rate_limited`, `provider_auth`,
+  `embedding_mismatch`), UI shows a distinct state for each with a retry where it makes sense.
+- **C3 router:** breaker and cooldown state in Redis (atomic Lua, single half-open probe across processes), fail-open
+  to memory. Uses `unlink` so the AST write-boundary test stays strict.
+- **C4 ingestion** (migration 0014): `github_private` refreshed on every re-index path, tarball streamed to a temp file
+  with a byte cap (`MAX_TARBALL_BYTES`, 500 MB), webhook dedupe atomic on `(repository_id, dedupe_key)` using
+  `X-GitHub-Delivery`; a failed enqueue frees the key so GitHub "Redeliver" works.
+- **C5 diagram** (migration 0015 `diagram_cache`): parent-folder labels, graph built by a Celery job and cached per
+  (org, repo, sha), stale graph served while a newer sha builds, node cap (`DIAGRAM_MAX_NODES` 250, hard max 1000) with
+  "Show more"; UI polls with a loading state. Stuck-build reset is compare-and-set. Live: 219 modules, built in seconds.
+- **C7 frontend:** `/orgs/**` redirects to `/` without the session cookie, a 401 from the API sends the user to `/`.
+  Your choices A/B/C applied: accent 15% tint plus 3px bar on cited lines, JetBrains Mono as `--font-mono`,
+  `SegmentedControl tone="dark"`.
+- **Review (read-only, Sonnet):** no rule breaks. Fixed: webhook redelivery after a broker failure, tarball size cap,
+  concurrent diagram reset. Left open (low): see below.
+- **Tests:** backend 1023 passed + new regressions (suite not re-run in full after the last three small fixes; the
+  C4/C5 files pass, 30), ruff clean; frontend lint 0, 157 tests, build 0.
+- **Open from the review:** (a) `middleware.ts` checks the cookie on the Next origin; with split domains
+  (app.* / api.*) the host-only API cookie is invisible to it and every `/orgs` visit redirects, so set the cookie
+  Domain or proxy `/api` through Next before the AWS deploy; (b) chat "Try again" can store the user message twice;
+  (c) issue/PR url check is https-prefix only, not host-pinned; (d) diagram `_prune` can drop a newer building row;
+  (e) Redis counter rollback can go negative for one window, breaker uses caller clocks; (f) `color-mix` needs
+  Chrome 111 / Safari 16.2 / Firefox 113; (g) `frontend/tsconfig.tsbuildinfo` should be git-ignored; `CLAUDE.md` still
+  lists `TextField`.
+- **C6 partly measured (stopped at your request):** the profiler (`python -m app.evals.profile_ingest`, refuses any
+  non-`_test` DB) ran once with `ENV=test`, which uses the fake hash embedder, so it is NOT a real cold number:
+  252 files / 2175 chunks, full index 38.3 s of which db write 37.6 s (embed 0.46, parse 0.26, fetch 0.03);
+  re-index of the same commit 0.04 s; re-index after touching one file 0.17 s (1 chunk embedded). So the db write is
+  the bottleneck, not embedding. The real run (`ENV=development`, real jina embedder, `--runs 2 --touch
+  backend/app/services/search.py`) was killed mid-run; its throwaway org was deleted. Machine was ~35-40% CPU
+  (Docker Desktop + Chrome), not idle. Re-run tomorrow with Chrome closed, then look at why db write is ~38 s for
+  2175 chunks (batching, GIN `tsv` + HNSW index maintenance, `code_tsv` per row after migration 0013).
+  Side note: the profiler's fake client has no `list_installation_repos`, so every run logs a harmless
+  "privacy refresh failed ... AttributeError" warning.
+- **Not done yet:** C8 housekeeping
+  (pg_dump then ask before dropping the 0-row `legacy_*` tables, architecture.md Week 4 update, opt-in live provider
+  smoke tests), the full backend suite re-run, the Phase C commit (one commit; push needs your go for that single
+  push, then wait for CI green), and the final table of every item.
+- **Resume tomorrow:** nothing is committed for Phase C (about 60 changed/new files in the working tree; dev DB is at
+  0015 and the stack is running on this code). Order: re-run C6 on an idle machine, C8 (ask before the legacy drop),
+  full suite + ruff + frontend checks, `docs/architecture.md`, commit, push, CI, final table.
+
+## Phase C close-out (2026-12-14)
+- **C6 measured (real jina embedder, `git archive HEAD`, `warden_test`):** 1821 chunks / 168 files, full index 317.2 s
+  (embed 287.3, db write 29.5, parse 0.36, fetch 0.03; 5.74 chunks/s). Embedding is 91%; the earlier "db write is the
+  bottleneck" reading came from the fake embedder. Same-commit re-index 0.03 s. The `--touch` edit step reported 0 files
+  changed (not investigated), so there is no real-embedder number for a one-file re-index. Machine not idle.
+- **C8 done:** `legacy_*` tables dumped to `C:\Users\Raza\.warden\legacy-tables-dump.sql` and dropped from the dev DB;
+  `architecture.md` updated; opt-in live provider smoke tests in `backend/tests/live/test_live_providers.py`
+  (`WARDEN_LIVE_LLM=1`, never run yet, so Groq/Gemini/Ollama ids and JSON mode stay unverified).
+- Full suite: backend 1025 passed, 13 skipped (live), ruff clean; frontend lint clean, 157 tests, build ok.
+- Left untracked on purpose: `.codex/`, `AGENTS.md`. Not pushed.
 
 ## Working agreements (from this project's sessions)
 - Plan mode first for anything touching the data model, auth/tenancy, or MCP gateway; wait for approval.

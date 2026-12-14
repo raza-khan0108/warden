@@ -5,6 +5,7 @@ from app.models.base import Base
 from app.models.blame_cache import BlameCache
 from app.models.chunk import Chunk
 from app.models.conversation import Conversation
+from app.models.diagram_cache import DiagramCache
 from app.models.document import Document
 from app.models.ingestion_job import IngestionJob
 from app.models.integration import Integration
@@ -27,6 +28,7 @@ __all__ = [
     "BlameCache",
     "Chunk",
     "Conversation",
+    "DiagramCache",
     "Document",
     "IngestionJob",
     "Integration",

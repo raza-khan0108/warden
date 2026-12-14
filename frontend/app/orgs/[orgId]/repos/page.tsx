@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { API } from "../../../../lib/api";
+import { API, apiFetch } from "../../../../lib/api";
 import { isActiveJob, type JobOut, type OrgRole, type RepoOut } from "../../../../lib/repos";
 import { DarkHeader } from "../../../../components/DarkHeader";
 import { Panel } from "../../../../components/Panel";
@@ -33,8 +33,8 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
   const load = useCallback(async () => {
     try {
       const [rr, jr] = await Promise.all([
-        fetch(`${base}/repos`, { credentials: "include" }),
-        fetch(`${base}/jobs?limit=20`, { credentials: "include" }),
+        apiFetch(`${base}/repos`, { credentials: "include" }),
+        apiFetch(`${base}/jobs?limit=20`, { credentials: "include" }),
       ]);
       if (rr.status === 401 || jr.status === 401) {
         setSignedOut(true);
@@ -54,7 +54,7 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
 
   useEffect(() => {
     let live = true;
-    fetch(`${API}/orgs`, { credentials: "include" })
+    apiFetch(`${API}/orgs`, { credentials: "include" })
       .then(async (r) => {
         if (r.status === 401) {
           if (live) setSignedOut(true);
@@ -102,7 +102,7 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
     setRowErrors((p) => ({ ...p, [repo.id]: "" }));
     setBusy((p) => ({ ...p, [repo.id]: true }));
     try {
-      const r = await fetch(`${base}/repos/${repo.id}/ingest`, {
+      const r = await apiFetch(`${base}/repos/${repo.id}/ingest`, {
         method: "POST",
         credentials: "include",
       });

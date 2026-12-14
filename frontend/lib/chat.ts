@@ -1,4 +1,4 @@
-import { API } from "./api";
+import { API, apiFetch } from "./api";
 
 export type Citation = {
   path: string;
@@ -8,7 +8,11 @@ export type Citation = {
   repository_id: string;
   repo: string;
   chunk_id: string;
+  source_type?: "code" | "doc" | "issue" | "pr";
+  url?: string | null;
 };
+
+export type SourceType = "code" | "doc" | "issue" | "pr";
 
 export type ChatMessage = {
   id: string;
@@ -24,12 +28,14 @@ export type ChatEvent =
   | { type: "delta"; text: string }
   | { type: "citations"; citations: Citation[] }
   | { type: "done"; message_id: string }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; code?: string; retryable?: boolean };
 
 export class ChatHttpError extends Error {
   constructor(
     public status: number,
     message: string,
+    public code?: string,
+    public resetAt?: string,
   ) {
     super(message);
     this.name = "ChatHttpError";
@@ -94,7 +100,12 @@ function toEvent(f: { event: string; data: string }): ChatEvent | null {
     case "done":
       return { type: "done", message_id: String(d.message_id) };
     case "error":
-      return { type: "error", message: String(d.message ?? "Something went wrong.") };
+      return {
+        type: "error",
+        message: String(d.message ?? "Something went wrong."),
+        code: typeof d.code === "string" ? d.code : undefined,
+        retryable: typeof d.retryable === "boolean" ? d.retryable : undefined,
+      };
     default:
       return null;
   }
@@ -123,18 +134,28 @@ export async function* parseChatStream(body: ReadableStream<Uint8Array>): AsyncG
   }
 }
 
-async function errorMessage(res: Response): Promise<string> {
+async function httpError(res: Response): Promise<ChatHttpError> {
+  let message = `Request failed (${res.status})`;
+  let code: string | undefined;
+  let resetAt: string | undefined;
   try {
     const j = await res.json();
-    if (typeof j?.detail === "string") return j.detail;
-    if (Array.isArray(j?.detail)) return "Message must be 1 to 4000 characters.";
+    if (typeof j?.detail === "string") message = j.detail;
+    else if (Array.isArray(j?.detail)) message = "Message must be 1 to 4000 characters.";
+    if (typeof j?.code === "string") code = j.code;
+    if (typeof j?.reset_at === "string") resetAt = j.reset_at;
   } catch {
     /* ignore */
   }
-  return `Request failed (${res.status})`;
+  return new ChatHttpError(res.status, message, code, resetAt);
 }
 
-export type ChatRequest = { conversation_id?: string; repo_id?: string; message: string };
+export type ChatRequest = {
+  conversation_id?: string;
+  repo_id?: string;
+  message: string;
+  source_types?: SourceType[];
+};
 
 /** POST the chat request and yield events. Throws ChatHttpError for pre-stream failures; abort via signal. */
 export async function* streamChat(
@@ -142,14 +163,14 @@ export async function* streamChat(
   req: ChatRequest,
   signal?: AbortSignal,
 ): AsyncGenerator<ChatEvent> {
-  const res = await fetch(`${API}/orgs/${orgId}/chat`, {
+  const res = await apiFetch(`${API}/orgs/${orgId}/chat`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
     body: JSON.stringify(req),
     signal,
   });
-  if (!res.ok) throw new ChatHttpError(res.status, await errorMessage(res));
+  if (!res.ok) throw await httpError(res);
   if (!res.body) throw new ChatHttpError(res.status, "Empty response from server.");
   yield* parseChatStream(res.body);
 }
@@ -203,7 +224,7 @@ export type ConversationOut = {
 export type ConversationDetail = ConversationOut & { messages: ChatMessage[] };
 
 export async function fetchConversations(orgId: string, signal?: AbortSignal): Promise<ConversationOut[]> {
-  const res = await fetch(`${API}/orgs/${orgId}/conversations`, { credentials: "include", signal });
+  const res = await apiFetch(`${API}/orgs/${orgId}/conversations`, { credentials: "include", signal });
   if (!res.ok) throw new ChatHttpError(res.status, `Request failed (${res.status})`);
   return res.json();
 }
@@ -213,7 +234,128 @@ export async function fetchConversation(
   id: string,
   signal?: AbortSignal,
 ): Promise<ConversationDetail> {
-  const res = await fetch(`${API}/orgs/${orgId}/conversations/${id}`, { credentials: "include", signal });
+  const res = await apiFetch(`${API}/orgs/${orgId}/conversations/${id}`, { credentials: "include", signal });
   if (!res.ok) throw new ChatHttpError(res.status, `Request failed (${res.status})`);
   return res.json();
+}
+
+// ---- Source scope ----
+
+/** Default (code + docs) sends nothing so the backend default applies; otherwise all four types. */
+export function sourceTypesFor(includeIssuesPrs: boolean): SourceType[] | undefined {
+  return includeIssuesPrs ? ["code", "doc", "issue", "pr"] : undefined;
+}
+
+// ---- Citation routing ----
+
+/** Issue/PR citations link out to GitHub (https only); code/doc open the viewer. */
+export function citationTarget(c: Pick<Citation, "source_type" | "url">): { kind: "external"; url: string } | { kind: "viewer" } {
+  if ((c.source_type === "issue" || c.source_type === "pr") && typeof c.url === "string" && /^https:\/\//i.test(c.url)) {
+    return { kind: "external", url: c.url };
+  }
+  return { kind: "viewer" };
+}
+
+export function citationChipLabel(c: Citation): string {
+  if (c.source_type === "issue" || c.source_type === "pr") {
+    const n = /\/(?:issues|pull)\/(\d+)/.exec(c.url ?? "")?.[1];
+    const kind = c.source_type === "pr" ? "PR" : "Issue";
+    return `${c.repo} ${kind}${n ? ` #${n}` : ""}`;
+  }
+  return citationLabel(c);
+}
+
+// ---- Error state mapping ----
+
+export type ChatErrorKind =
+  | "budget"
+  | "no_provider"
+  | "busy"
+  | "provider_auth"
+  | "embedding_mismatch"
+  | "not_found"
+  | "signed_out"
+  | "network"
+  | "generic";
+
+export type ChatErrorView = { kind: ChatErrorKind; title: string; message: string; retryable: boolean };
+
+export function formatResetTime(iso: string | undefined, locale?: string): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** Map a pre-stream HTTP error or an SSE error frame to a distinct, user-facing state. */
+export function describeChatError(
+  e: { status?: number; code?: string; message?: string; resetAt?: string; retryable?: boolean },
+  locale?: string,
+): ChatErrorView {
+  const detail = e.message?.trim() || "";
+  if (e.status === 401 || e.status === 403) {
+    return { kind: "signed_out", title: "Signed out", message: "Sign in again to keep chatting.", retryable: false };
+  }
+  switch (e.code) {
+    case "token_budget_exceeded": {
+      const t = formatResetTime(e.resetAt, locale);
+      return {
+        kind: "budget",
+        title: "Token budget used up",
+        message: t ? `Your organization's token budget is used up. It resets ${t}.` : "Your organization's token budget is used up. Try again after it resets.",
+        retryable: false,
+      };
+    }
+    case "no_provider":
+      return {
+        kind: "no_provider",
+        title: "No model provider configured",
+        message: "Configure a model provider for this organization to start chatting.",
+        retryable: false,
+      };
+    case "providers_unavailable":
+    case "rate_limited":
+      return {
+        kind: "busy",
+        title: e.code === "rate_limited" ? "Rate limited" : "Providers are busy",
+        message: "The model providers are busy right now. Try again in a moment.",
+        retryable: true,
+      };
+    case "provider_auth":
+      return {
+        kind: "provider_auth",
+        title: "Provider rejected the credentials",
+        message: "The configured model provider rejected its credentials. Check the provider key in settings.",
+        retryable: false,
+      };
+    case "embedding_mismatch":
+      return {
+        kind: "embedding_mismatch",
+        title: "Index needs rebuilding",
+        message: detail || "The repository was indexed with a different embedding model. Re-index it, then ask again.",
+        retryable: false,
+      };
+    case "not_found":
+      return { kind: "not_found", title: "Not found", message: detail || "That repository or conversation no longer exists.", retryable: false };
+  }
+  if (e.status === 429) {
+    return { kind: "busy", title: "Rate limited", message: "Too many requests. Try again in a moment.", retryable: true };
+  }
+  if (e.status === 409) {
+    return {
+      kind: "embedding_mismatch",
+      title: "Index needs rebuilding",
+      message: detail || "The repository was indexed with a different embedding model. Re-index it, then ask again.",
+      retryable: false,
+    };
+  }
+  if (e.status === 404) {
+    return { kind: "not_found", title: "Not found", message: detail || "That repository or conversation no longer exists.", retryable: false };
+  }
+  return {
+    kind: "generic",
+    title: "Something went wrong",
+    message: detail || "Something went wrong. Try again.",
+    retryable: e.retryable ?? true,
+  };
 }

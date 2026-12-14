@@ -4,13 +4,14 @@ All GitHub calls here are GET, except the token exchange (POST access_tokens), w
 mints a short-lived installation token and writes nothing to any repo.
 Tokens and JWTs are never included in exception messages or logs.
 """
+import io
 import json
 import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, BinaryIO, Callable, Protocol
 from urllib.parse import quote, urlencode, urlparse
 
 import httpx
@@ -127,6 +128,7 @@ class GitHubClient(Protocol):
     def list_installation_repos(self) -> list[dict]: ...
     def get_default_branch_sha(self, full_name: str, branch: str) -> str: ...
     def download_tarball(self, full_name: str, sha: str) -> bytes: ...
+    def download_tarball_to(self, full_name: str, sha: str, dest: BinaryIO) -> int: ...
     def compare(self, full_name: str, base: str, head: str) -> list[dict]: ...
     def list_issues(self, full_name: str, since: str | None = None) -> list[dict]: ...
     def list_pulls(self, full_name: str, since: str | None = None) -> list[dict]: ...
@@ -236,10 +238,31 @@ class HttpGitHubClient:
         with self._client() as c:
             return self._request(c, f"/repos/{full_name}/commits/{branch}").json()["sha"]
 
+    def download_tarball_to(self, full_name: str, sha: str, dest: BinaryIO) -> int:
+        """Stream the tarball into `dest` chunk by chunk (never fully in memory); returns bytes
+        written. Redirects to codeload; httpx drops Authorization on cross-origin redirects."""
+        path = f"/repos/{full_name}/tarball/{sha}"
+        written = 0
+        try:
+            with self._client() as c, c.stream(
+                "GET", path, headers=_headers(self._installation_token())
+            ) as resp:
+                if resp.status_code >= 300:
+                    resp.read()  # error bodies are small; needed for GitHub's message
+                _raise_for_status(resp, "GET", path)
+                for part in resp.iter_bytes(1024 * 256):
+                    dest.write(part)
+                    written += len(part)
+                    if written > get_settings().max_tarball_bytes:
+                        raise GitHubError("GET", path, None, "tarball too large")
+        except httpx.HTTPError as e:
+            raise GitHubError("GET", path, None, type(e).__name__) from None
+        return written
+
     def download_tarball(self, full_name: str, sha: str) -> bytes:
-        # Redirects to codeload; httpx drops Authorization on cross-origin redirects.
-        with self._client() as c:
-            return self._request(c, f"/repos/{full_name}/tarball/{sha}").content
+        buf = io.BytesIO()
+        self.download_tarball_to(full_name, sha, buf)
+        return buf.getvalue()
 
     def compare(self, full_name: str, base: str, head: str) -> list[dict]:
         files = self._paginate(f"/repos/{full_name}/compare/{base}...{head}", key="files")
@@ -421,6 +444,11 @@ class FakeGitHubClient:
         except KeyError:
             path = f"/repos/{full_name}/tarball/{sha}"
             raise GitHubError("GET", path, 404, "Not Found") from None
+
+    def download_tarball_to(self, full_name: str, sha: str, dest: BinaryIO) -> int:
+        data = self.download_tarball(full_name, sha)
+        dest.write(data)
+        return len(data)
 
     def compare(self, full_name: str, base: str, head: str) -> list[dict]:
         try:

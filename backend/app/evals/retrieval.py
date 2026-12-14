@@ -1,6 +1,11 @@
 """Retrieval eval: does the right chunk show up in the top-k of hybrid_search?
 
     python -m app.evals.retrieval --org <uuid> [--repo <uuid>] [--k 5] [--cases path] [--json]
+        [--split tune|heldout|all] [--ks 1,3,5,10] [--rrf-k N] [--vec-weight W] [--fts-weight W]
+        [--rerank|--no-rerank]
+
+Cases carry `split`: "tune" (may be used to pick settings) or "heldout" (written from the repo
+code, never used for tuning; only report it). Reports recall@k for each k in --ks plus MRR.
 
 Read-only (SELECTs through hybrid_search). Never prints chunk text.
 """
@@ -52,6 +57,8 @@ def load_cases(path: Path | str = DEFAULT_CASES) -> list[dict[str, Any]]:
             and lr[0] <= lr[1]
         ):
             raise CasesError(f"{p}:{n}: 'line_range' must be [start, end]")
+        if c.get("split", "tune") not in ("tune", "heldout"):
+            raise CasesError(f"{p}:{n}: 'split' must be 'tune' or 'heldout'")
         if c["id"] in seen:
             raise CasesError(f"{p}:{n}: duplicate id '{c['id']}'")
         seen.add(c["id"])
@@ -81,38 +88,59 @@ def first_hit_rank(case: dict[str, Any], hits: list[SearchHit]) -> int | None:
     return None
 
 
+def select_split(cases: list[dict[str, Any]], split: str) -> list[dict[str, Any]]:
+    if split == "all":
+        return list(cases)
+    return [c for c in cases if c.get("split", "tune") == split]
+
+
 def run(
     db,
     org_id: uuid.UUID,
     cases: list[dict[str, Any]],
     *,
     k: int = 5,
+    ks: tuple[int, ...] | None = None,
     repo_id: uuid.UUID | None = None,
     embedder=None,
+    search_opts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """Run every case once at max(ks + k) and score recall@each-k and MRR@k (MRR over top-k)."""
+    ks = tuple(sorted(set(ks or ()) | {k}))
+    top = max(ks)
     results = []
     for c in cases:
         hits = hybrid_search(
-            db, org_id, c["question"], k=k, repository_id=repo_id, embedder=embedder
+            db, org_id, c["question"], k=top, repository_id=repo_id, embedder=embedder,
+            **(search_opts or {}),
         )
         rank = first_hit_rank(c, hits)
         results.append(
             {
                 "id": c["id"],
-                "hit": rank is not None,
-                "rank": rank,
+                "split": c.get("split", "tune"),
+                "hit": rank is not None and rank <= k,
+                "rank": rank if rank is not None and rank <= k else None,
+                "full_rank": rank,
                 "top1_path": hits[0].path if hits else None,
             }
         )
     n = len(results)
     n_hit = sum(r["hit"] for r in results)
     mrr = sum(1 / r["rank"] for r in results if r["rank"]) / n if n else 0.0
+    recall = {
+        str(x): (
+            sum(1 for r in results if r["full_rank"] and r["full_rank"] <= x) / n if n else 0.0
+        )
+        for x in ks
+    }
     return {
         "k": k,
         "n": n,
         "hits": n_hit,
         "hit_rate": n_hit / n if n else 0.0,
         "mrr": mrr,
+        "recall": recall,
         "results": results,
     }
 
@@ -124,6 +152,10 @@ def format_report(rep: dict[str, Any]) -> str:
         lines.append(
             f"{r['id']:<{w}}  {'HIT ' if r['hit'] else 'MISS'}    "
             f"{r['rank'] if r['rank'] else '-':<4}  {r['top1_path'] or '-'}"
+        )
+    if rep.get("recall"):
+        lines.append(
+            "recall " + "  ".join(f"@{x}={v * 100:.1f}%" for x, v in rep["recall"].items())
         )
     lines.append(
         f"retrieval hit rate @{rep['k']}: {rep['hits']}/{rep['n']} = {rep['hit_rate'] * 100:.1f}%"
@@ -138,16 +170,32 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", type=uuid.UUID, help="restrict to one repository uuid")
     ap.add_argument("--k", type=int, default=5)
     ap.add_argument("--cases", default=str(DEFAULT_CASES))
+    ap.add_argument("--split", choices=("tune", "heldout", "all"), default="all")
+    ap.add_argument("--ks", default="1,3,5,10", help="comma separated k values for recall@k")
+    ap.add_argument("--rrf-k", type=int)
+    ap.add_argument("--vec-weight", type=float)
+    ap.add_argument("--fts-weight", type=float)
+    ap.add_argument("--rerank", action=argparse.BooleanOptionalAction, default=None)
     ap.add_argument("--json", action="store_true", help="emit JSON instead of a table")
     args = ap.parse_args(argv)
     if args.k < 1:
         print("error: --k must be >= 1", file=sys.stderr)
         return 2
     try:
-        cases = load_cases(args.cases)
-    except CasesError as e:
+        cases = select_split(load_cases(args.cases), args.split)
+        ks = tuple(int(x) for x in args.ks.split(",") if x.strip())
+    except (CasesError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    opts: dict[str, Any] = {}
+    if args.rrf_k is not None:
+        opts["rrf_k"] = args.rrf_k
+    if args.vec_weight is not None:
+        opts["vec_weight"] = args.vec_weight
+    if args.fts_weight is not None:
+        opts["fts_weight"] = args.fts_weight
+    if args.rerank is not None:
+        opts["rerank"] = args.rerank
 
     from app.db import SessionLocal
     from app.services.embeddings import ConfigError, EmbeddingError, get_embedder
@@ -155,7 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         embedder = get_embedder()
         with SessionLocal() as db:
-            rep = run(db, args.org, cases, k=args.k, repo_id=args.repo, embedder=embedder)
+            rep = run(db, args.org, cases, k=args.k, ks=ks, repo_id=args.repo,
+                      embedder=embedder, search_opts=opts)
     except EmbeddingMismatchError as e:
         print(f"error: {e.detail}", file=sys.stderr)
         return 2
