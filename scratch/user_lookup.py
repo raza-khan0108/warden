@@ -27,3 +27,8 @@ def safe_div(a: float, b: float):
         # BUG: swallows every error silently
         pass
 # touch to force a new head sha
+
+
+def first_item(items: list):
+    # BUG: IndexError on empty list
+    return items[0]
