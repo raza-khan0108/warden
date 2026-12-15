@@ -56,8 +56,11 @@ def review_pull(
     sha = head.get("sha") if isinstance(head, dict) else None
     if not isinstance(sha, str) or not _SHA.fullmatch(sha.lower()):
         raise HTTPException(502, "GitHub returned no usable head commit")
-    review, outcome = svc.submit(db, ctx.org_id, repo, number, sha.lower(), "manual",
-                                 svc.parse_github_time(pull.get("updated_at")))
+    try:
+        review, outcome = svc.submit(db, ctx.org_id, repo, number, sha.lower(), "manual",
+                                     svc.parse_github_time(pull.get("updated_at")))
+    except svc.ReviewCapError as e:
+        raise HTTPException(429, str(e)) from None
     if outcome == "existing":
         response.status_code = 200
     return svc.review_outs(db, ctx.org_id, [review])[0]

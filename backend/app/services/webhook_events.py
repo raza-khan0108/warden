@@ -235,6 +235,13 @@ def handle_issue_event(db: Session, event: str, payload: dict[str, Any],
         if review_head is not None and repo.auto_review_prs:
             if _auto_review(db, repo, number, review_head, payload):
                 handled = True
+        if event == "pull_request" and payload.get("action") == "closed":
+            try:
+                if pr_reviews.retire_for_closed_pr(db, repo.org_id, repo.id, number):
+                    handled = True
+            except Exception:  # noqa: BLE001 - must not fail the ingestion webhook
+                db.rollback()
+                log.exception("retiring reviews of closed PR failed for repo %s", repo.id)
     return "handled" if handled else "ignored"
 
 

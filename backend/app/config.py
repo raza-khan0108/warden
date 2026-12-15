@@ -104,6 +104,8 @@ class Settings(BaseSettings):
     max_tarball_bytes: int = 500 * 1024 * 1024  # abort a repo download past this size
     job_stuck_seconds: int = 1800  # queued/running jobs idle longer than this are reaped
     review_stuck_seconds: int = 900  # `running` PR reviews idle longer than this are failed
+    max_pending_reviews_per_repo: int = 3  # open (queued/running/awaiting) reviews per repo
+    sweep_interval_seconds: int = 300  # periodic stuck-job/review/approval sweep (celery beat)
     # Interactive import graph (C5): default node cap, hard max a client may ask for, and how long
     # a `building` cache row may sit before a request restarts it.
     diagram_max_nodes: int = 250

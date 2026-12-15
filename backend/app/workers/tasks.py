@@ -218,3 +218,40 @@ def run_pr_review(self, org_id: str, review_id: str) -> dict:
             return {"status": "gave-up"}
         raise self.retry(countdown=backoff_seconds(self.request.retries + 1), exc=exc) from None
     return {"status": status}
+
+
+@celery_app.task(name="warden.sweep_stuck")
+def sweep_stuck() -> dict:
+    """Periodic (celery beat): fail stuck jobs and reviews, expire stale approvals.
+
+    Each step is independent; one failing never blocks the others. Idempotent."""
+    from app.services import approvals, pr_reviews
+    from app.services.jobs import reap_stuck_jobs
+
+    db = SessionLocal()
+    out: dict = {}
+    try:
+        for name, fn in (("jobs", reap_stuck_jobs),
+                         ("reviews", pr_reviews.reap_stuck_reviews)):
+            try:
+                out[name] = len(fn(db))
+            except Exception as exc:  # noqa: BLE001
+                db.rollback()
+                log.warning("sweep %s failed: %s", name, type(exc).__name__)
+                out[name] = "error"
+        try:
+            expired = approvals.expire_stale(db)
+            for org_id, call_id in expired:
+                try:
+                    pr_reviews.mark_decided(db, org_id, call_id)
+                except Exception as exc:  # noqa: BLE001
+                    db.rollback()
+                    log.warning("sweep review sync failed: %s", type(exc).__name__)
+            out["approvals"] = len(expired)
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            log.warning("sweep approvals failed: %s", type(exc).__name__)
+            out["approvals"] = "error"
+        return out
+    finally:
+        db.close()

@@ -326,9 +326,9 @@ def _now() -> datetime:
 class _Stop(Exception):
     """Ends the pipeline with a terminal review status."""
 
-    def __init__(self, status: str, reason: str):
+    def __init__(self, status: str, reason: str, code: str | None = None):
         super().__init__(reason)
-        self.status, self.reason = status, reason
+        self.status, self.reason, self.code = status, reason, code
 
 
 def _load(db: Session, org_id: uuid.UUID, review_id: uuid.UUID) -> PrReview:
@@ -348,7 +348,7 @@ def _is_fake(p: Any) -> bool:
 def _call_model(db, org_id, router, trace, private: bool, messages: list[dict],
                 acc: dict) -> str:
     if (msg := budget_error(db, org_id)) is not None:
-        raise _Stop("skipped", msg)
+        raise _Stop("skipped", msg, "token_budget_exceeded")
     try:
         with trace.generation("review", model=router.name, input=None):
             comp = router.complete(
@@ -356,7 +356,7 @@ def _call_model(db, org_id, router, trace, private: bool, messages: list[dict],
             )
     except LLMError as e:
         if e.kind == "no_provider":
-            raise _Stop("skipped", redact_text(str(e))[:500]) from None
+            raise _Stop("skipped", redact_text(str(e))[:500], "no_provider") from None
         raise _Stop("failed", f"LLM error ({e.kind}): {redact_text(str(e))[:300]}") from None
     if router.last_provider == "fake":
         raise _Stop("skipped", "Only the offline fake model answered; no real review was made.")
@@ -386,6 +386,8 @@ def _pipeline(db: Session, org_id: uuid.UUID, review: PrReview, repo: Repository
         err = redact_text(diff_res.error or diff_res.status)[:300]
         raise _Stop("failed", f"could not read the diff: {err}")
     pull = (pull_res.result or {}).get("pull") or {}
+    if review.trigger == "webhook" and pull.get("state") not in (None, "open"):
+        raise _Stop("skipped", "The pull request is no longer open.", "pr_closed")
     diff_text = (diff_res.result or {}).get("diff") or ""
     tool_truncated = bool((diff_res.result or {}).get("truncated"))
 
@@ -408,6 +410,7 @@ def _pipeline(db: Session, org_id: uuid.UUID, review: PrReview, repo: Repository
             "No eligible LLM provider for this repository"
             + (" (it is private; only local or paid no-training providers may see private code)."
                if private else " (none configured or available)."),
+            "no_provider",
         )
 
     chunks = _context_chunks(db, org_id, repo, str(pull.get("title") or ""), sorted(allowed))
@@ -505,11 +508,16 @@ def run_review(db: Session, org_id: uuid.UUID, review_id: uuid.UUID) -> PrReview
     try:
         if repo is None:
             raise _Stop("failed", "repository not found in this organization")
+        if review.trigger == "webhook" and not repo.auto_review_prs:
+            raise _Stop("skipped", "Auto-review was turned off for this repository.",
+                        "auto_review_off")
         _pipeline(db, org_id, review, repo, run, trace, acc)
         status = "awaiting_approval"
     except _Stop as s:
         db.rollback()
         status, reason = s.status, s.reason
+        if s.code:
+            acc["meta"] = {**acc["meta"], "skip_code": s.code}
     except Exception as e:  # noqa: BLE001 - any failure ends the review `failed`, redacted
         db.rollback()
         log.warning("pr review failed review=%s: %s", review_id, type(e).__name__)

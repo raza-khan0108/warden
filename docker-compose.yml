@@ -81,6 +81,29 @@ services:
 
   # One-off migrations as the OWNER role: `docker compose run --rm migrate`
   # (also creates the runtime role/grants on an existing volume via migration 0012).
+  beat:
+    build:
+      context: ./backend
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    env_file: .env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    volumes:
+      - ./backend:/app
+    environment:
+      # Runtime connects as the least-privilege role; migrations use the owner URL.
+      DATABASE_URL: postgresql+psycopg://warden_app:${WARDEN_APP_DB_PASSWORD:?Set WARDEN_APP_DB_PASSWORD in .env (runtime DB role password)}@db:5432/warden
+      OWNER_DATABASE_URL: postgresql+psycopg://warden:warden@db:5432/warden
+      WARDEN_APP_DB_PASSWORD: ${WARDEN_APP_DB_PASSWORD:?Set WARDEN_APP_DB_PASSWORD in .env (runtime DB role password)}
+      FASTEMBED_CACHE_PATH: /models
+    command: celery -A app.workers.celery_app beat --loglevel=info --schedule=/tmp/celerybeat-schedule
+
+  # One-off migrations as the OWNER role: `docker compose run --rm migrate`
+  # (also creates the runtime role/grants on an existing volume via migration 0012).
   migrate:
     build:
       context: ./backend

@@ -16,7 +16,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -36,7 +36,10 @@ REAP_REASON = ("review timed out: the worker stopped before finishing (it was pr
 APPROVAL_EXPIRED_REASON = "approval expired"
 POST_FAILED_REASON = "the approved comment could not be posted"
 # Stable skip codes (stored in findings.meta.skip_code). Only these are worth a manual retry.
-TRANSIENT_SKIP_CODES = ("token_budget_exceeded", "no_provider")
+TRANSIENT_SKIP_CODES = ("token_budget_exceeded", "no_provider", "repo_cap", "auto_review_off")
+CLOSED_REASON = "the pull request was closed"
+REPO_CAP_REASON = "too many pending reviews for this repository; decide some in the inbox first"
+OPEN_REVIEW_STATUSES = ("queued", "running", "awaiting_approval")
 
 
 def parse_github_time(value: Any) -> datetime | None:
@@ -60,21 +63,25 @@ def _get_by_key(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, pr_number: i
     )
 
 
-def _retire_older(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, pr_number: int,
-                  head_sha: str, pr_updated_at: datetime | None) -> None:
-    """Retire not-yet-decided reviews of OTHER head SHAs of this PR that are not newer than the
-    incoming one (a row whose PR timestamp is later than ours is never touched)."""
+def _retire(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, pr_number: int,
+            keep_sha: str | None, pr_updated_at: datetime | None, reason: str) -> int:
+    """Retire not-yet-decided reviews of this PR (all head SHAs except `keep_sha`) that are not
+    newer than the incoming event (a row whose PR timestamp is later than ours is never touched).
+    A pending comment is expired through approvals.supersede, so it can never be approved after.
+    Returns how many reviews were retired."""
     q = select(PrReview).where(
         PrReview.org_id == org_id, PrReview.repository_id == repo_id,
-        PrReview.pr_number == pr_number, PrReview.head_sha != head_sha,
-        PrReview.status.in_(RETIRABLE),
+        PrReview.pr_number == pr_number, PrReview.status.in_(RETIRABLE),
     )
+    if keep_sha is not None:
+        q = q.where(PrReview.head_sha != keep_sha)
     if pr_updated_at is not None:
         q = q.where((PrReview.pr_updated_at.is_(None)) | (PrReview.pr_updated_at <= pr_updated_at))
+    retired = 0
     for old in list(db.scalars(q)):
         old_id = old.id
         if old.status == "awaiting_approval" and old.tool_call_id is not None:
-            call = approvals.supersede(db, org_id, old.tool_call_id, SUPERSEDE_REASON)
+            call = approvals.supersede(db, org_id, old.tool_call_id, reason)
             if call.status in ("approved", "executing", "executed", "failed", "rejected"):
                 # A human decision won the race: leave the review to mark_decided.
                 db.rollback()
@@ -85,9 +92,58 @@ def _retire_older(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, pr_number:
             update(PrReview)
             .where(PrReview.id == old_id, PrReview.org_id == org_id,
                    PrReview.status.in_(RETIRABLE))
-            .values(status="superseded", skip_reason=SUPERSEDE_REASON)
+            .values(status="superseded", skip_reason=reason)
         )
         db.commit()
+        retired += 1
+    return retired
+
+
+def _retire_older(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, pr_number: int,
+                  head_sha: str, pr_updated_at: datetime | None) -> None:
+    _retire(db, org_id, repo_id, pr_number, head_sha, pr_updated_at, SUPERSEDE_REASON)
+
+
+def retire_for_closed_pr(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID,
+                         pr_number: int) -> int:
+    """A closed/merged PR needs no review: expire its queued and pending drafts."""
+    return _retire(db, org_id, repo_id, pr_number, None, None, CLOSED_REASON)
+
+
+class ReviewCapError(Exception):
+    """A manual request was refused because the repository already has too many open reviews."""
+
+
+def _over_repo_cap(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, pr_number: int) -> bool:
+    """True when a NEW review would push the repo past its open-review cap. A PR that already has
+    an open review is replacing it (older SHAs are retired), so it never adds to the count."""
+    cap = get_settings().max_pending_reviews_per_repo
+    if cap <= 0:
+        return False
+    rows = db.execute(
+        select(PrReview.pr_number, func.count()).where(
+            PrReview.org_id == org_id, PrReview.repository_id == repo_id,
+            PrReview.status.in_(OPEN_REVIEW_STATUSES),
+        ).group_by(PrReview.pr_number)
+    ).all()
+    open_prs = {n: c for n, c in rows}
+    if pr_number in open_prs:
+        return False
+    return len(open_prs) >= cap
+
+
+def _record_capped(db: Session, org_id: uuid.UUID, repo: Repository, pr_number: int,
+                   head_sha: str, trigger: str, pr_updated_at: datetime | None) -> PrReview:
+    db.execute(
+        pg_insert(PrReview.__table__)
+        .values(id=uuid.uuid4(), org_id=org_id, repository_id=repo.id, pr_number=pr_number,
+                head_sha=head_sha, status="skipped", trigger=trigger,
+                findings={"findings": [], "meta": {"skip_code": "repo_cap"}},
+                pr_updated_at=pr_updated_at, skip_reason=REPO_CAP_REASON)
+        .on_conflict_do_nothing(index_elements=["repository_id", "pr_number", "head_sha"])
+    )
+    db.commit()
+    return _get_by_key(db, org_id, repo.id, pr_number, head_sha)
 
 
 def has_newer_review(db: Session, org_id: uuid.UUID, review: PrReview) -> bool:
@@ -229,10 +285,26 @@ def requeue_skipped_transient(db: Session, org_id: uuid.UUID, review_id: uuid.UU
 def submit(db: Session, org_id: uuid.UUID, repo: Repository, pr_number: int, head_sha: str,
            trigger: str, pr_updated_at: datetime | None = None) -> tuple[PrReview, str]:
     """request_review + enqueue. Returns (row, outcome): created | requeued | existing |
-    enqueue_failed. Webhook redeliveries retry only enqueue failures; a manual request also
-    retries any failure, a transient skip, and a `running` row stale past the reaper timeout."""
+    enqueue_failed | capped. `capped` is webhook-only (a row is stored `skipped`); a manual
+    request over the per-repo cap raises ReviewCapError. Webhook redeliveries retry only enqueue
+    failures; a manual request also retries any failure, a transient skip, and a `running` row
+    stale past the reaper timeout."""
     if trigger == "manual":
         reap_stuck_reviews(db, org_id=org_id)
+    existing = _get_by_key(db, org_id, repo.id, pr_number, head_sha) \
+        if repo.org_id == org_id else None
+    # The cap applies to a brand-new review and to retrying one that was itself refused by the cap.
+    capped_before = (existing is not None and existing.status == "skipped"
+                     and isinstance(existing.findings, dict)
+                     and (existing.findings.get("meta") or {}).get("skip_code") == "repo_cap")
+    if repo.org_id == org_id and (existing is None or (capped_before and trigger == "manual")) \
+            and _over_repo_cap(db, org_id, repo.id, pr_number):
+        if trigger == "manual":
+            raise ReviewCapError(REPO_CAP_REASON)
+        if existing is not None:
+            return existing, "existing"
+        return _record_capped(db, org_id, repo, pr_number, head_sha, trigger,
+                              pr_updated_at), "capped"
     review, created = request_review(db, org_id, repo, pr_number, head_sha, trigger,
                                      pr_updated_at)
     if created:

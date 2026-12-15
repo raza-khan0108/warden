@@ -29,6 +29,14 @@ celery_app.conf.broker_transport_options = {
 }
 
 
+celery_app.conf.beat_schedule = {
+    "sweep-stuck": {
+        "task": "warden.sweep_stuck",
+        "schedule": float(max(60, _settings.sweep_interval_seconds)),
+    },
+}
+
+
 @worker_ready.connect
 def _reap_on_worker_ready(**_kwargs) -> None:
     """A restarted worker means any `running` job from the previous one is dead: sweep."""

@@ -14,7 +14,7 @@ Specs: `docs/architecture.md` (design, data model), `docs/v1-scope.md` (scope, 6
 | 3 | Retrieval/chat: hybrid search, streaming chat + citations, code viewer, diagram agent, tracing, retrieval evals | **Built, verified live 2026-12-13, uncommitted.** Answer quality unverified (no Anthropic key) |
 | 4 | MCP gateway + policy engine, approvals API, audit log, agent loop | **Built, uncommitted.** Offline-tested (786 pass); real GitHub write path never run |
 | 5 | PR review agent, approval inbox, status sync | **Done and verified live 2026-12-16** (see Week 5 section) |
-| 6 | evals/hardening | not started |
+| 6 | evals/hardening | **In progress.** Part A (Week 5 gaps) done 2026-12-16, committed locally. Parts B (evals), C (hardening), D (docs/deploy/demo) next |
 
 `main` is at `4710dee` (UI refresh), after `6318c8f` (Week 1 close-out) and `ae12b21` (Week 1).
 CI (`.github/workflows/ci.yml`) is green on `main`.
@@ -534,7 +534,32 @@ start); no per-repo cap on pending reviews; drafts survive PR close; worker does
 path untested; duplicate detection and issue summary (part E) skipped on purpose. Dialog shows "Diff not available" for a PR that was not
 yet ingested (link to GitHub shown instead).
 
-**Next: Week 6** (evals and hardening): see `docs/v1-scope.md`.
+**Next: Week 6** (evals and hardening): see the Week 6 section below and `docs/v1-scope.md`.
+
+## Week 6: evals and hardening (started 2026-12-16)
+Plan approved 2026-12-16: A close Week 5 gaps, B evals (tables, faithfulness judge, runner, then a dashboard page or CLI only),
+C hardening (rate limits, retries/timeouts, live checks, cookie-domain fix), D docs/deploy/demo. Cut order if behind: dashboard page,
+then PR-review evals, then the domain fix.
+
+**Part A: Week 5 gaps (done, committed locally, not pushed).** No migration.
+- **Periodic sweep:** celery beat runs `warden.sweep_stuck` every `SWEEP_INTERVAL_SECONDS` (default 300, min 60): reaps stuck jobs and
+  reviews and expires stale approvals (`approvals.expire_stale`, then `mark_decided` makes the linked review `failed`). Steps are
+  independent. New `beat` service in `docker-compose.yml`; after adding a task the worker must be restarted to register it.
+- **Per-repo cap:** `MAX_PENDING_REVIEWS_PER_REPO` (default 3, 0 = off) counts PRs with an open review (queued/running/
+  awaiting_approval). A new SHA of a PR that already has one replaces it and is not counted. Manual request over the cap: HTTP 429
+  (`ReviewCapError`). Webhook over the cap: stored `skipped`, `meta.skip_code = repo_cap`. `repo_cap` and `auto_review_off` are
+  retryable skips; retrying a capped skip is itself cap-checked (bug found by the test agent, fixed).
+- **Closed PRs:** a `pull_request closed` webhook calls `retire_for_closed_pr`: queued/awaiting drafts become `superseded`, the
+  pending comment `expired` (approve gives 409). Works with auto-review off. A failure there never fails the webhook.
+- **Worker re-check:** a `webhook`-triggered review skips (`auto_review_off`, `pr_closed`) when the flag was turned off or the PR is no
+  longer open; manual reviews ignore both. `skip_code` is now also stored for `token_budget_exceeded` and `no_provider`.
+- **Retry path:** `run_pr_review` retry/backoff and give-up are covered by tests.
+- **Tests:** backend 1186 passed, 13 skipped, ruff clean (40 new in `tests/test_week6_part_a.py`).
+- **Live:** beat sent the task and the worker ran it (`{'jobs': 0, 'reviews': 0, 'approvals': 0}`) with a 60 s interval in a throwaway
+  container. The sweep has NOT yet acted on a real stuck job/review/approval on the live stack, and the cap and closed-PR paths have not
+  been run against real GitHub (offline tests only).
+- Still open from Week 5: UI states only seen as text, supersede via the webhook path, provider JSON compliance, Decided tab and phone
+  repos page screenshots.
 
 ## Working agreements (from this project's sessions)
 - Plan mode first for anything touching the data model, auth/tenancy, or MCP gateway; wait for approval.

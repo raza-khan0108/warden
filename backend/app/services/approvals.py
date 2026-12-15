@@ -188,3 +188,30 @@ def supersede(
     )
     db.commit()
     return row
+
+
+def expire_stale(db: Session, now: datetime | None = None) -> list[tuple[uuid.UUID, uuid.UUID]]:
+    """Expire every pending call past its deadline, across orgs (one org-scoped pass at a time).
+
+    The lazy path in `list_calls` only runs when an owner opens the inbox; this lets a periodic
+    sweep do it, so a review linked to the call can follow. Returns (org_id, tool_call_id) pairs.
+    Row locks (SKIP LOCKED) keep it safe next to an in-flight approve/reject."""
+    cutoff = now or _now()
+    orgs = list(db.scalars(
+        select(ToolCall.org_id).where(
+            ToolCall.status == "pending_approval", ToolCall.expires_at < cutoff
+        ).distinct()
+    ))
+    out: list[tuple[uuid.UUID, uuid.UUID]] = []
+    for org_id in orgs:
+        rows = db.scalars(
+            select(ToolCall).where(
+                ToolCall.org_id == org_id, ToolCall.status == "pending_approval",
+                ToolCall.expires_at < cutoff,
+            ).with_for_update(skip_locked=True)
+        ).all()
+        for row in rows:
+            _expire(db, org_id, row)
+            out.append((org_id, row.id))
+        db.commit()
+    return out
