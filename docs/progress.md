@@ -1,7 +1,7 @@
 # Warden build progress
 
-Read this first when resuming. Last updated 2026-12-16, end of Week 5 build. Last push: `80020e2` (Phase C, CI green).
-Week 5 is committed locally, NOT pushed: read the Week 5 section first.
+Read this first when resuming. Last updated 2026-12-16, end of Week 5. Week 5 is pushed (`98b3d0e` + `4099f1c`); check CI.
+Read the Week 5 section first.
 Specs: `docs/architecture.md` (design, data model), `docs/v1-scope.md` (scope, 6-week plan),
 `CLAUDE.md` (rules, subagents, theme).
 
@@ -13,7 +13,7 @@ Specs: `docs/architecture.md` (design, data model), `docs/v1-scope.md` (scope, 6
 | 2 | Ingestion: installation tokens, repo fetch, tree-sitter chunking, issues/PRs, embeddings, Celery jobs, job status UI, webhooks, LLM-export endpoint | **Done.** Verified live on GitHub + Redis + Celery on 2026-12-12; Voyage not yet (no key) |
 | 3 | Retrieval/chat: hybrid search, streaming chat + citations, code viewer, diagram agent, tracing, retrieval evals | **Built, verified live 2026-12-13, uncommitted.** Answer quality unverified (no Anthropic key) |
 | 4 | MCP gateway + policy engine, approvals API, audit log, agent loop | **Built, uncommitted.** Offline-tested (786 pass); real GitHub write path never run |
-| 5 | PR review agent, approval inbox, status sync | **Built, review fixes applied and tested offline, committed locally, not pushed** (see Week 5 section) |
+| 5 | PR review agent, approval inbox, status sync | **Done and verified live 2026-12-16** (see Week 5 section) |
 | 6 | evals/hardening | not started |
 
 `main` is at `4710dee` (UI refresh), after `6318c8f` (Week 1 close-out) and `ae12b21` (Week 1).
@@ -502,11 +502,38 @@ drafts survive PR close, `auto_review_prs` is not re-checked in the worker.
   frontend lint clean, 179 tests, build ok.
 - Dev `warden` DB is still at migration **0015**; 0016/0017 not applied there. Untracked, not ours: `.codex/`, `AGENTS.md`.
 
-**Next, each step needs your go-ahead:** push the Week 5 commit and watch CI; apply 0016/0017 to the dev DB
-(`docker compose run --rm -T migrate`); rebuild backend/worker/frontend; one live review of test PR #2 with a real provider on a public
-repo, approve once, confirm exactly one comment. Still unverified: real-provider JSON compliance and review quality, the webhook path on
-real Celery/GitHub, `WARDEN_LIVE_LLM=1` smoke tests, a supersede/approve race stress test, and the UI beyond mocks (repos page, Decided tab,
-Review PR dialog, post-approve view).
+**Markdown everywhere (2026-12-16, `4099f1c`).**
+- `frontend/components/Markdown.tsx`: safe React-element renderer (inline code, fences, bold/italic, lists with fenced code inside items,
+  quotes, rules, http(s) links only). Raw HTML stays text. Used for chat answers and finding details; citation chips still work.
+- Chat system prompt is v3 and asks for Markdown (cache key changes with it).
+- PR comments: `_md` keeps clean single-line `code spans` and backslash-escapes everything else (links, images, `#123`, @mentions, HTML,
+  stray backticks). GitHub shows the escapes as plain `_` and `[`. Code spans were unit-tested but NOT seen on a live GitHub comment
+  (the model used no backticks in the posted one).
+- Tests: backend 1146 passed, 13 skipped, ruff clean; frontend lint clean, 190 tests, build ok.
+
+**Live verification (2026-12-16, dev stack, real GitHub, Groq, Celery, owner session minted with the app's own signer):**
+- Dev DB migrated to 0017; backend/worker/frontend rebuilt. The frontend container had a stale `node_modules` volume (missing
+  `@xyflow/react`): fixed with `docker compose up -d --force-recreate -V frontend`. Do the same after adding any npm package.
+- Review of PR #2 (docs-only) = skipped "no issues found". Review of a deliberately buggy PR #3 found 4 of 5 planted bugs on the right
+  lines (missed the hardcoded password, twice). Re-request on the same SHA returns the existing review.
+- Approve posted exactly one comment, a repeat approve posted nothing; reject posts nothing and a later approve is 409; audit trail
+  `pending_approval, approved, executing, executed`. Context endpoint, 401/404/422 paths and cross-org 404 checked.
+- Webhook path: bad signature 401, draft PR ignored, valid event created a review that the worker ran with Groq.
+- Supersede with a real second commit: the older pending draft became `expired` (approve gives 409), the review `superseded`, one new
+  draft; posted exactly one new comment.
+- An oversized diff (my own mistake: a line-ending rewrite made PR #3 a 44k-line diff) failed cleanly with GitHub's 406 reason.
+- Screenshots of the approvals list, dialog (desktop and 390px), repos page and Review PR dialog, against the real backend.
+- Test leftovers on GitHub: PR #3 (branch `test/warden-buggy-pr`) is still open, 2 Warden comments on it and 7 on PR #2. Local worktree
+  `C:\Users\Raza\.warden\buggy-pr-wt`. Close/delete them whenever you like. Never `git commit -a` in that worktree.
+
+**Still unverified / open after Week 5:** Decided tab, post-approve view and phone repos page only seen as text; auto-review switch
+only toggled by API; worker killed mid-review (reaper); supersede through the webhook path; Groq/Gemini/Ollama JSON compliance beyond
+a few calls (`WARDEN_LIVE_LLM=1` smoke tests never run); no periodic Celery sweep for stuck reviews (only on manual submit and worker
+start); no per-repo cap on pending reviews; drafts survive PR close; worker does not re-check `auto_review_prs`; Celery retry/give-up
+path untested; duplicate detection and issue summary (part E) skipped on purpose. Dialog shows "Diff not available" for a PR that was not
+yet ingested (link to GitHub shown instead).
+
+**Next: Week 6** (evals and hardening): see `docs/v1-scope.md`.
 
 ## Working agreements (from this project's sessions)
 - Plan mode first for anything touching the data model, auth/tenancy, or MCP gateway; wait for approval.
