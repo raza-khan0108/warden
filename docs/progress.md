@@ -104,7 +104,7 @@ SegmentedControl, Button, Dialog, CreateOrgDialog). Pages: `/` (landing), `/orgs
 - **Issues/PRs live:** test issue #1 and PR #2 (branch `test/warden-pr-smoke`) with comments, created via
   webhooks `issues`/`pull_request`/`issue_comment`. Result: `issue issues/1` (1 comment, 2 chunks), `pr pulls/2`
   (4 comments incl. 3 third-party review bots, diff stored 263 chars, 5 chunks), all embedded with jina 768.
-  One job needed a retry (`attempts=2`) and then completed. These test items are still open on GitHub.
+  One job needed a retry (`attempts=2`) and then completed. PR #2 and its branch were closed/deleted on 2026-12-16 (see Week 5 section).
 - GitHub App permissions today: contents/metadata read, issues + pull_requests **write** (needed from Week 5
   for approved actions; ingestion only reads). Events: push, pull_request, issues, issue_comment (+ review events, ignored).
 - Comment bodies from bots/third parties are ingested as text: treat retrieved issue/PR text as untrusted
@@ -523,8 +523,9 @@ drafts survive PR close, `auto_review_prs` is not re-checked in the worker.
   draft; posted exactly one new comment.
 - An oversized diff (my own mistake: a line-ending rewrite made PR #3 a 44k-line diff) failed cleanly with GitHub's 406 reason.
 - Screenshots of the approvals list, dialog (desktop and 390px), repos page and Review PR dialog, against the real backend.
-- Test leftovers on GitHub: PR #3 (branch `test/warden-buggy-pr`) is still open, 2 Warden comments on it and 7 on PR #2. Local worktree
-  `C:\Users\Raza\.warden\buggy-pr-wt`. Close/delete them whenever you like. Never `git commit -a` in that worktree.
+- Test cleanup (2026-12-16): PR #2 and PR #3 are closed, both test branches deleted on GitHub, the local worktree and branch
+  removed. The Warden comments (7 on #2, 2 on #3) stay on the closed PRs. Lesson: never `git commit -a` in a throwaway worktree
+  (line-ending rewrite made PR #3 a 44k-line diff).
 
 **Still unverified / open after Week 5:** Decided tab, post-approve view and phone repos page only seen as text; auto-review switch
 only toggled by API; worker killed mid-review (reaper); supersede through the webhook path; Groq/Gemini/Ollama JSON compliance beyond
