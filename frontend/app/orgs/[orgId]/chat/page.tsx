@@ -28,6 +28,7 @@ import { SelectField } from "../../../../components/SelectField";
 import { CitationChip } from "../../../../components/CitationChip";
 import { ChatHistory } from "../../../../components/ChatHistory";
 import { Dialog } from "../../../../components/Dialog";
+import { Markdown } from "../../../../components/Markdown";
 import { CodeViewerDialog, type ViewerTarget } from "../../../../components/CodeViewerDialog";
 
 type Turn = {
@@ -58,24 +59,7 @@ function AnswerText({
   citations: Citation[];
   onOpen: (c: Citation) => void;
 }) {
-  return (
-    <p className="whitespace-pre-wrap break-words">
-      {splitCitations(text, citations).map((p, i) =>
-        p.citation ? (
-          <button
-            key={i}
-            type="button"
-            onClick={() => onOpen(p.citation!)}
-            className="break-all font-mono text-xs font-bold text-accent underline hover:text-accent-hover"
-          >
-            {p.text}
-          </button>
-        ) : (
-          <Fragment key={i}>{p.text}</Fragment>
-        ),
-      )}
-    </p>
-  );
+  return <Markdown text={text} citations={citations} onOpenCitation={onOpen} />;
 }
 
 function CopyButton({ text }: { text: string }) {

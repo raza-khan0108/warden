@@ -200,15 +200,30 @@ def parse_findings(text: str, allowed_paths: set[str]) -> tuple[list[dict] | Non
     return out, None, dropped
 
 
-_MD_SPECIAL = "\\`*_[]()!#~|"
+_MD_SPECIAL = "\\`*_[]#~|"
+_CODE_SPAN = re.compile(r"`([^`\n]{1,200})`")
+
+
+def _md_plain(text: str) -> str:
+    text = "".join("\\" + c if c in _MD_SPECIAL else c for c in text)
+    return text.replace("@", "@\u200b").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _md(text: str) -> str:
-    """Model text in a markdown comment: no links/images/headings/issue refs, no @mentions, no
-    raw HTML, no code spans. Every markdown-significant character is backslash-escaped."""
+    """Model text in a markdown comment. Short single-line `code spans` are kept (GitHub renders
+    them, and nothing inside a span is interpreted: no links, mentions or HTML). Everything else
+    is escaped: no links/images/headings/issue refs, no @mentions, no raw HTML, no stray
+    backticks. Control characters become spaces."""
     text = "".join(c if (c == "\n" or c >= " ") and c != "\x7f" else " " for c in text)
-    text = "".join("\\" + c if c in _MD_SPECIAL else c for c in text)
-    return text.replace("@", "@\u200b").replace("<", "&lt;").replace(">", "&gt;")
+    out: list[str] = []
+    pos = 0
+    for m in _CODE_SPAN.finditer(text):
+        out.append(_md_plain(text[pos:m.start()]))
+        inner = m.group(1).strip()
+        out.append(f"`{inner}`" if inner else "")
+        pos = m.end()
+    out.append(_md_plain(text[pos:]))
+    return "".join(out)
 
 
 def _safe_path(path: str) -> str:

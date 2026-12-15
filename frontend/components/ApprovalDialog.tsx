@@ -1,5 +1,6 @@
 "use client";
 
+import { Markdown } from "./Markdown";
 import { useEffect, useId, useState } from "react";
 import { API, apiFetch, type ApprovalContext, type Finding, type ToolCallOut } from "../lib/api";
 import { callBody, callNumber, callRepo, callTitle, isPending, maxSeverity, SEVERITY_LABEL } from "../lib/approvals";
@@ -34,7 +35,7 @@ function FindingRow({ f }: { f: Finding }) {
         </span>
       </div>
       <p className="font-bold tracking-tight">{f.title}</p>
-      <p className="whitespace-pre-wrap break-words text-sm text-muted">{f.detail}</p>
+      <Markdown text={f.detail} className="text-sm text-muted" />
     </li>
   );
 }

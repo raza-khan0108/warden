@@ -273,11 +273,27 @@ def f(**kw):
     return {**base, **kw}
 
 
+import re as _re  # noqa: E402
+
+_LIVE_LINK = _re.compile(r"(?<!\\)\]\(")  # an unescaped "](" would be a live markdown link
+
+
+def test_md_keeps_code_spans_and_escapes_stray_backticks():
+    out = pr._md("The `average` function divides by `len(values)` and a stray ` tick")
+    assert out.startswith("The `average` function divides by `len(values)` and a stray ")
+    assert out.endswith("\\` tick")  # the unpaired backtick is escaped, not left to open a span
+    fence = pr._md("```block```")
+    assert "```" not in fence  # a raw fence is never emitted
+    multi = pr._md("`a\nb`")
+    assert "`a\nb`" not in multi  # a span never crosses a line break
+
+
 def test_md_neutralises_links_images_issue_refs_code_mentions_html():
     out = pr._md("[x](http://evil) ![](img) #123 `rm -rf` @org/team <script>alert(1)</script>")
-    assert "](" not in out and "![" not in out
-    assert "\\[x\\]\\(http://evil\\)" in out and "\\!\\[\\]" in out
-    assert "\\#123" in out and "\\`rm -rf\\`" in out
+    assert not _LIVE_LINK.search(out) and "![" not in out.replace("!\\[", "")
+    assert "\\[x\\]" in out and "!\\[\\]" in out
+    assert "\\#123" in out
+    assert "`rm -rf`" in out  # a clean single-line code span is kept so it renders as code
     assert "@org" not in out and "@\u200borg/team" in out
     assert "<" not in out and ">" not in out and "&lt;script&gt;" in out
 
@@ -291,7 +307,7 @@ def test_md_strips_control_chars_but_keeps_newline():
 def test_render_body_with_hostile_text_has_no_live_markdown():
     body = pr.render_body([f(title="[x](http://evil)", detail="![](img) #123 `c` @org/team "
                              "<script>x</script>\x00")], SHA1)
-    assert "](http://evil)" not in body and "![](" not in body
+    assert not _LIVE_LINK.search(body) and "![](" not in body
     assert "\x00" not in body and "<script>" not in body
     assert "@org" not in body.replace("@\u200b", "")
     assert "\n#123" not in body and " #123" not in body.replace("\\#123", "")
