@@ -16,7 +16,7 @@ from app.schemas import (
     RepoConnect,
     RepoConnectOut,
     RepoOut,
-    RepoPrivacyUpdate,
+    RepoUpdate,
 )
 from app.services import repos as svc
 
@@ -70,17 +70,22 @@ def list_repos(ctx: OrgContext = Depends(org_context), db: Session = Depends(get
 @router.patch(
     "/orgs/{org_id}/repos/{repo_id}",
     response_model=RepoOut,
-    summary="Set a repository's privacy flag",
+    summary="Update a repository's privacy flag and/or auto-review setting",
 )
 def update_repo(
     repo_id: uuid.UUID,
-    body: RepoPrivacyUpdate,
+    body: RepoUpdate,
     ctx: OrgContext = Depends(require_owner),
     db: Session = Depends(get_db),
 ):
     """Owner only. `is_private=true` is always allowed. `is_private=false` is rejected with
-    409 if GitHub reports the repository private. 404 if the repo is not in this org."""
-    _guard(svc.set_privacy, db, ctx.org_id, repo_id, body.is_private)
+    409 if GitHub reports the repository private. `auto_review_prs` toggles automatic PR review
+    drafts (default off). At least one field is required (422 otherwise). 404 if the repo is
+    not in this org."""
+    if body.is_private is not None:
+        _guard(svc.set_privacy, db, ctx.org_id, repo_id, body.is_private)
+    if body.auto_review_prs is not None:
+        _guard(svc.set_auto_review, db, ctx.org_id, repo_id, body.auto_review_prs)
     return svc.repo_view(db, ctx.org_id, repo_id)
 
 

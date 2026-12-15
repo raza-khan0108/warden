@@ -160,3 +160,31 @@ def reject(
     )
     db.commit()
     return row
+
+
+def supersede(
+    db: Session, org_id: uuid.UUID, tool_call_id: uuid.UUID, reason: str
+) -> ToolCall:
+    """System action (no human decision): retire a still-pending call that a newer one replaces.
+
+    Locks the row like approve/reject, so it serializes with an in-flight approval. Only
+    `pending_approval` changes (to `expired`, which approve/reject already answer with 409);
+    every other status is returned untouched with no audit row. No approvals row is written
+    and nothing here can reach execute_approved or a GitHub write. The audit metadata carries
+    ids, tool and reason only, never the args."""
+    row = _lock(db, org_id, tool_call_id)
+    if row.status != "pending_approval":
+        db.rollback()
+        return row
+    row.status = "expired"
+    row.decided_at = _now()
+    audit.record(
+        db, org_id, "system:supersede", "tool.superseded", row.tool,
+        {
+            "tool_call_id": str(row.id),
+            "repository_id": str(row.repository_id) if row.repository_id else None,
+            "reason": redact_text(reason)[:500],
+        },
+    )
+    db.commit()
+    return row

@@ -168,3 +168,53 @@ def build_diagram_graph(org_id: str, repository_id: str, sha: str) -> dict:
             db, uuid.UUID(org_id), uuid.UUID(repository_id), sha)}
     finally:
         db.close()
+
+
+class TransientReviewError(Exception):
+    """Broker/db trouble while running a review; the task retries these only."""
+
+
+def process_review(org_id: uuid.UUID, review_id: uuid.UUID) -> str:
+    """Run one PR review; any pipeline error ends the review `failed` (redacted), not a retry.
+
+    run_review claims only queued/failed rows, so a duplicate delivery of this task is a no-op.
+    Only OperationalError/InterfaceError (db connectivity) is raised as transient."""
+    from sqlalchemy.exc import InterfaceError, OperationalError
+
+    from app.agents import pr_review
+    from app.mcp.redact import redact_exception
+    from app.models import PrReview
+
+    db = SessionLocal()
+    try:
+        try:
+            return pr_review.run_review(db, org_id, review_id).status
+        except LookupError:
+            return "missing"
+        except (OperationalError, InterfaceError) as exc:
+            db.rollback()
+            raise TransientReviewError(sanitize_error(exc)) from None
+        except Exception as exc:  # noqa: BLE001 - never leave a review `running`
+            db.rollback()
+            log.warning("pr review %s crashed: %s", review_id, type(exc).__name__)
+            db.execute(
+                update(PrReview)
+                .where(PrReview.id == review_id, PrReview.org_id == org_id,
+                       PrReview.status.in_(("queued", "running")))
+                .values(status="failed", skip_reason=redact_exception(exc, 300))
+            )
+            db.commit()
+            return "failed"
+    finally:
+        db.close()
+
+
+@celery_app.task(bind=True, name="warden.run_pr_review", max_retries=3)
+def run_pr_review(self, org_id: str, review_id: str) -> dict:
+    try:
+        status = process_review(uuid.UUID(org_id), uuid.UUID(review_id))
+    except TransientReviewError as exc:
+        if self.request.retries >= self.max_retries:
+            return {"status": "gave-up"}
+        raise self.retry(countdown=backoff_seconds(self.request.retries + 1), exc=exc) from None
+    return {"status": status}

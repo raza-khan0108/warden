@@ -35,8 +35,10 @@ def _reap_on_worker_ready(**_kwargs) -> None:
     try:
         from app.db import SessionLocal
         from app.services.jobs import reap_stuck_jobs
+        from app.services.pr_reviews import reap_stuck_reviews
 
         with SessionLocal() as db:
             reap_stuck_jobs(db)
+            reap_stuck_reviews(db)
     except Exception:  # noqa: BLE001 - never block worker startup
         logging.getLogger(__name__).exception("stuck-job sweep on worker_ready failed")

@@ -14,6 +14,7 @@ from app.models.membership import Membership, Role
 from app.models.message import Message
 from app.models.org_token_usage import OrgTokenUsage
 from app.models.organization import Organization
+from app.models.pr_review import PrReview
 from app.models.repository import Repository
 from app.models.symbol_graph import SymbolGraph
 from app.models.tool_call import ToolCall
@@ -37,6 +38,7 @@ __all__ = [
     "Message",
     "Organization",
     "OrgTokenUsage",
+    "PrReview",
     "Repository",
     "Role",
     "SymbolGraph",

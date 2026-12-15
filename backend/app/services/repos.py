@@ -190,6 +190,15 @@ def set_privacy(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, is_private: 
     return repo
 
 
+def set_auto_review(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, enabled: bool
+                    ) -> Repository:
+    """Owner toggle for webhook-triggered PR review drafts (org-scoped lookup)."""
+    repo = get_repo(db, org_id, repo_id)
+    repo.auto_review_prs = enabled
+    db.commit()
+    return repo
+
+
 def list_repos(db: Session, org_id: uuid.UUID) -> list[dict[str, Any]]:
     reap_stuck_jobs(db, org_id=org_id)
     repos = list(
@@ -233,6 +242,7 @@ def list_repos(db: Session, org_id: uuid.UUID) -> list[dict[str, Any]]:
             "default_branch": r.default_branch, "index_status": r.index_status,
             "last_indexed_sha": r.last_indexed_sha, "is_private": r.is_private,
             "access_status": r.access_status,
+            "auto_review_prs": r.auto_review_prs,
             "document_count": doc_counts.get(r.id, 0), "chunk_count": chunk_counts.get(r.id, 0),
             "last_job": last_jobs.get(r.id), "created_at": r.created_at,
         }

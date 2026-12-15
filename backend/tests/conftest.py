@@ -44,7 +44,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 TABLES = (
     "approvals, tool_calls, tool_policies, "
     "llm_cache, org_token_usage, messages, conversations, agent_runs, symbol_graph, blame_cache, "
-    "diagram_cache, "
+    "diagram_cache, pr_reviews, "
     "ingestion_jobs, chunks, documents, repositories, "
     "integrations, memberships, organizations, users"
 )

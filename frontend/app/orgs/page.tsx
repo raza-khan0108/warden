@@ -129,6 +129,15 @@ export default function OrgsPage() {
                         </ButtonLink>
                         {org.role === "owner" && (
                           <ButtonLink
+                            href={`/orgs/${org.id}/approvals`}
+                            aria-label={`Approvals in ${org.name}`}
+                            className="!px-lg !py-xs text-sm"
+                          >
+                            Approvals
+                          </ButtonLink>
+                        )}
+                        {org.role === "owner" && (
+                          <ButtonLink
                             href={`${API}/orgs/${org.id}/github/install`}
                             className="!px-lg !py-xs text-sm"
                           >

@@ -31,6 +31,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.agents.json_extract import extract_json_object
+from app.agents.llm_gate import any_private, budget_error, cost_estimate
 from app.config import get_settings
 from app.mcp import gateway, registry
 from app.mcp.gateway import RunContext
@@ -39,7 +40,7 @@ from app.models import AgentRun, Approval, Repository, ToolCall
 from app.services import llm_store
 from app.services.chat import attr, escape_source_text
 from app.services.llm import LLMError, Usage, estimate_tokens
-from app.services.llm_router import build_router, spec_of
+from app.services.llm_router import build_router
 from app.services.tracing import get_tracer
 
 log = logging.getLogger(__name__)
@@ -190,20 +191,11 @@ def _is_private(ctx: _Ctx) -> bool:
             )
         )
     )
-    if not ids:
-        return True
-    privacy = llm_store.repo_privacy(db, org_id, ids)
-    return any(privacy.get(i, True) for i in ids)
+    return any_private(db, org_id, ids)
 
 
 def _budget_error(ctx: _Ctx) -> str | None:
-    budget = get_settings().org_daily_token_budget
-    if budget > 0 and llm_store.usage_today(ctx.db, ctx.org_id) >= budget:
-        return (
-            "token_budget_exceeded: this organization's daily LLM token budget is used up; "
-            "it resets at 00:00 UTC."
-        )
-    return None
+    return budget_error(ctx.db, ctx.org_id)
 
 
 def _build_graph(ctx: _Ctx):
@@ -355,11 +347,7 @@ def _now() -> datetime:
 
 def _cost(router, tokens: int) -> Decimal | None:
     """Best-effort: local providers cost nothing; no price table exists for hosted ones => None."""
-    name = router.last_provider
-    for p in router.providers:
-        if spec_of(p).name == name and spec_of(p).data_policy == "local":
-            return Decimal(0)
-    return None
+    return cost_estimate(router)
 
 
 def _load_run(db: Session, org_id: uuid.UUID, run_id: uuid.UUID) -> AgentRun | None:

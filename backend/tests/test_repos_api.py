@@ -164,7 +164,7 @@ def test_list_repos_shape_and_counts(db, world):
     (item,) = r.json()
     assert set(item) == {"id", "github_repo_id", "full_name", "default_branch", "index_status",
                          "last_indexed_sha", "document_count", "chunk_count", "last_job",
-                         "created_at", "is_private", "access_status"}
+                         "created_at", "is_private", "access_status", "auto_review_prs"}
     assert item["document_count"] == 2 and item["chunk_count"] == 5
     assert set(item["last_job"]) == {"id", "kind", "status", "error", "attempts", "created_at",
                                      "started_at", "finished_at"}

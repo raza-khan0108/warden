@@ -11,6 +11,7 @@ from app.api import (
     export,
     github,
     orgs,
+    pr_reviews,
     repos,
     search,
     viewer,
@@ -49,6 +50,7 @@ app.include_router(diagram.router)
 app.include_router(webhooks.router)
 app.include_router(agent.router)
 app.include_router(approvals.router)
+app.include_router(pr_reviews.router)
 app.include_router(audit.router)
 
 

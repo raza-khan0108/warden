@@ -21,6 +21,9 @@ export function RepoCard({
   error,
   highlight,
   onReindex,
+  canToggleReview = false,
+  onToggleReview,
+  onReviewPr,
 }: {
   orgId: string;
   repo: RepoOut;
@@ -29,6 +32,9 @@ export function RepoCard({
   error?: string;
   highlight: boolean;
   onReindex: () => void;
+  canToggleReview?: boolean;
+  onToggleReview?: (next: boolean) => void;
+  onReviewPr?: () => void;
 }) {
   const { owner, name } = splitRepoName(repo.full_name);
   const working = repo.index_status === "indexing" || repo.last_job?.status === "running" || repo.last_job?.status === "queued";
@@ -72,6 +78,38 @@ export function RepoCard({
           <span className="font-bold">Last run failed: </span>
           {failedJob.error}
         </p>
+      )}
+
+      {(canToggleReview || onReviewPr) && (
+        <div className="flex flex-wrap items-center justify-between gap-sm">
+          {canToggleReview ? (
+            <label className="flex cursor-pointer items-center gap-xs text-sm font-bold">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={!!repo.auto_review_prs}
+                onChange={(e) => onToggleReview?.(e.target.checked)}
+                aria-label={`Auto-review PRs in ${repo.full_name}`}
+                className="h-4 w-4 accent-[var(--accent)]"
+              />
+              Auto-review PRs
+            </label>
+          ) : (
+            <span className="text-sm text-muted">
+              Auto-review {repo.auto_review_prs ? "on" : "off"}
+            </span>
+          )}
+          {onReviewPr && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={onReviewPr}
+              aria-label={`Review a PR in ${repo.full_name}`}
+            >
+              Review PR #
+            </Button>
+          )}
+        </div>
       )}
 
       <div className="mt-auto flex flex-wrap items-center gap-xs border-t border-line pt-md">

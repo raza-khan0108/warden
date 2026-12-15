@@ -33,7 +33,7 @@ export function Dialog({
     const first =
       card.current?.querySelector<HTMLElement>("[data-autofocus]") ??
       card.current?.querySelector<HTMLElement>(FOCUSABLE);
-    first?.focus();
+    first?.focus({ preventScroll: true });
     const raf = requestAnimationFrame(() => setEntered(true));
 
     function onKey(e: KeyboardEvent) {

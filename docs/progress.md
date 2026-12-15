@@ -1,7 +1,7 @@
 # Warden build progress
 
-Read this first when resuming. Last updated 2026-12-13, after Week 4 (MCP gateway). Week 4 is uncommitted;
-the last commit is `d8f4b24`.
+Read this first when resuming. Last updated 2026-12-16, end of Week 5 build. Last push: `80020e2` (Phase C, CI green).
+Week 5 is committed locally, NOT pushed: read the Week 5 section first.
 Specs: `docs/architecture.md` (design, data model), `docs/v1-scope.md` (scope, 6-week plan),
 `CLAUDE.md` (rules, subagents, theme).
 
@@ -13,7 +13,8 @@ Specs: `docs/architecture.md` (design, data model), `docs/v1-scope.md` (scope, 6
 | 2 | Ingestion: installation tokens, repo fetch, tree-sitter chunking, issues/PRs, embeddings, Celery jobs, job status UI, webhooks, LLM-export endpoint | **Done.** Verified live on GitHub + Redis + Celery on 2026-12-12; Voyage not yet (no key) |
 | 3 | Retrieval/chat: hybrid search, streaming chat + citations, code viewer, diagram agent, tracing, retrieval evals | **Built, verified live 2026-12-13, uncommitted.** Answer quality unverified (no Anthropic key) |
 | 4 | MCP gateway + policy engine, approvals API, audit log, agent loop | **Built, uncommitted.** Offline-tested (786 pass); real GitHub write path never run |
-| 5-6 | PR agent + approvals UI, evals/hardening | not started |
+| 5 | PR review agent, approval inbox, status sync | **Built, review fixes applied and tested offline, committed locally, not pushed** (see Week 5 section) |
+| 6 | evals/hardening | not started |
 
 `main` is at `4710dee` (UI refresh), after `6318c8f` (Week 1 close-out) and `ae12b21` (Week 1).
 CI (`.github/workflows/ci.yml`) is green on `main`.
@@ -452,6 +453,60 @@ Dev DB migrated to 0015 and stack rebuilt (backend, worker, frontend) on this co
   (`WARDEN_LIVE_LLM=1`, never run yet, so Groq/Gemini/Ollama ids and JSON mode stay unverified).
 - Full suite: backend 1025 passed, 13 skipped (live), ruff clean; frontend lint clean, 157 tests, build ok.
 - Left untracked on purpose: `.codex/`, `AGENTS.md`. Not pushed.
+
+## Week 5: PR review agent + approval inbox (2026-12-15, UNCOMMITTED, STOPPED MID-FIX)
+Plan: `C:\Users\Raza\.claude\plans\sorted-juggling-moon.md` (approved). Duplicates/issue summary (part E) was **skipped on purpose**.
+Defaults I chose: auto-review is opt-in per repo (`repositories.auto_review_prs`, default off) plus a manual "Review PR #" button;
+the review is a fixed pipeline where CODE builds the `post_pr_comment` call (the model only returns findings); one draft per
+PR head SHA; a private repo with no eligible provider is `skipped`, never a fake review.
+
+**Built (all offline-tested, verified by me before the stop):**
+- A: migration `0016` (`pr_reviews`, `repositories.auto_review_prs`), model, `PATCH /repos/{id}` takes `auto_review_prs`.
+- B: `app/agents/pr_review.py` (`run_review`), shared `app/agents/llm_gate.py` (lifted out of `gateway_agent.py`).
+- C: `services/pr_reviews.py`, `api/pr_reviews.py` (`POST .../pulls/{n}/review`, `GET .../reviews`), Celery task
+  `warden.run_pr_review`, webhook trigger in `handle_issue_event` (non-draft open PR, actions opened/reopened/synchronize/
+  ready_for_review), `approvals.supersede`, review status follows approve/reject via `mark_decided`.
+- D: `GET /orgs/{org}/approvals/{id}/context`; frontend approvals page, `ApprovalDialog`, `DiffView`, `ReviewPrDialog`,
+  repo auto-review switch. Screenshotted against MOCKS only (list + dialog + phone); not the repos page, Decided tab, Review PR
+  dialog or the post-approve view.
+- Last full green run before the fix agent started: backend **1098 passed, 13 skipped**, ruff clean; frontend lint clean,
+  **179 tests**, build ok.
+
+**Read-only review (Sonnet; the Opus reviewer is unavailable to subagents again): VERIFIED WITH CAVEATS.** Held: tool name/repo/number
+never come from the model, supersede cannot reach `execute_approved`, org scoping, privacy gate, no XSS in the diff view.
+Real bugs found, a fix agent was working through them when I stopped it:
+1. HIGH: review stuck `running` forever after a worker dies (no reaper; manual re-request returns `existing`).
+2. HIGH: review stays `awaiting_approval` after its call expires, is superseded or fails (`mark_decided` handles only executed/rejected
+   and only from the HTTP path).
+3. MED: a push mid-run leaves two live drafts; an out-of-order webhook retires a NEWER draft (`_retire_older`).
+4. MED: markdown injection in the posted body (`[x](url)`, `![](img)`, `#123`, backticks and `@org/team` in file paths).
+5. MED: `skipped` (budget / no provider) cannot be retried without a new commit.
+6. MED/LOW: crash between creating the pending call and saving `tool_call_id` leaves an orphan draft; a retry makes a second one.
+7. NITS: indexes on `tool_call_id` and `(org_id,status)`; repos-page poll can stack `loadReviews`; `html_url` href not pinned to github.com.
+Not fixing yet: per-repo cap on pending reviews (anyone who can open PRs on an auto-review repo can fill the org's 20-pending cap),
+drafts survive PR close, `auto_review_prs` is not re-checked in the worker.
+
+**Review fixes finished (2026-12-16).** Kept the fix agent's partial work and completed it:
+- 1 reaper: `reap_stuck_reviews` (`review_stuck_seconds`, 900 s); runs on every manual submit and on worker start (`worker_ready`).
+  There is still no periodic Celery sweep, only those two triggers.
+- 2 `mark_decided` maps expired/failed/executed/rejected calls; `review_out` shows the mapped status even before the sync ran.
+- 3 `pr_updated_at` ordering (migration 0017, model, `parse_github_time`); both the manual and webhook paths pass it.
+  A late event for an older SHA is stored `superseded` and retires nothing.
+- 4 markdown: `_md` backslash-escapes markdown specials and neutralises `@`, `<`, `>`, control chars; `_cite` sanitises paths.
+- 5 manual submit requeues a `skipped` review only for `token_budget_exceeded` / `no_provider`.
+- 6 `_retire_orphan_drafts`: a re-run supersedes pending calls left by an earlier run of the same review.
+- 7 nits: indexes (0017), `loadReviews` in-flight guard, `html_url` must start with `https://github.com/`.
+- Not fixed on purpose: per-repo cap on pending reviews, drafts surviving PR close, `auto_review_prs` not re-checked in the worker,
+  Celery `run_pr_review` retry/give-up path untested.
+- **Tests (run 2026-12-16):** backend **1145 passed, 13 skipped**, ruff clean (47 new in `tests/test_pr_review_hardening.py`);
+  frontend lint clean, 179 tests, build ok.
+- Dev `warden` DB is still at migration **0015**; 0016/0017 not applied there. Untracked, not ours: `.codex/`, `AGENTS.md`.
+
+**Next, each step needs your go-ahead:** push the Week 5 commit and watch CI; apply 0016/0017 to the dev DB
+(`docker compose run --rm -T migrate`); rebuild backend/worker/frontend; one live review of test PR #2 with a real provider on a public
+repo, approve once, confirm exactly one comment. Still unverified: real-provider JSON compliance and review quality, the webhook path on
+real Celery/GitHub, `WARDEN_LIVE_LLM=1` smoke tests, a supersede/approve race stress test, and the UI beyond mocks (repos page, Decided tab,
+Review PR dialog, post-approve view).
 
 ## Working agreements (from this project's sessions)
 - Plan mode first for anything touching the data model, auth/tenancy, or MCP gateway; wait for approval.

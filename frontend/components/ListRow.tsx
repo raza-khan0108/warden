@@ -5,12 +5,15 @@ export function ListRow({
   title,
   subtitle,
   accent,
+  accentClass = "bg-accent text-light",
   trailing,
   highlight = false,
 }: {
   title: string;
   subtitle?: string;
   accent?: ReactNode;
+  /** Overrides the accent block colours (e.g. severity). */
+  accentClass?: string;
   trailing?: ReactNode;
   highlight?: boolean;
 }) {
@@ -22,7 +25,7 @@ export function ListRow({
         (highlight ? "outline-accent" : "outline-transparent")
       }
     >
-      <div className="flex min-w-16 items-center justify-center bg-accent px-sm text-lg font-bold text-light">
+      <div className={`flex min-w-16 items-center justify-center px-sm text-lg font-bold ${accentClass}`}>
         {accent}
       </div>
       <div className="flex min-w-0 flex-1 flex-col justify-between gap-md p-lg">

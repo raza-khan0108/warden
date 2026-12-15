@@ -20,6 +20,7 @@ export type RepoOut = {
   default_branch: string;
   index_status: IndexStatus;
   last_indexed_sha: string | null;
+  auto_review_prs?: boolean;
   document_count: number;
   chunk_count: number;
   last_job: JobSummary | null;

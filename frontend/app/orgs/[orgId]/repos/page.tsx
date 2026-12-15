@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { API, apiFetch } from "../../../../lib/api";
+import { API, apiFetch, type PrReviewOut } from "../../../../lib/api";
 import { isActiveJob, type JobOut, type OrgRole, type RepoOut } from "../../../../lib/repos";
 import { DarkHeader } from "../../../../components/DarkHeader";
 import { Panel } from "../../../../components/Panel";
@@ -11,6 +11,10 @@ import { ConnectRepoDialog } from "../../../../components/ConnectRepoDialog";
 import { RepoCard } from "../../../../components/RepoCard";
 import { JobsList } from "../../../../components/JobsList";
 import { Skeleton } from "../../../../components/Skeleton";
+import { ReviewPrDialog } from "../../../../components/ReviewPrDialog";
+import { ReviewStatusPill } from "../../../../components/StatusPill";
+import { RelativeTime } from "../../../../components/RelativeTime";
+import { ListRow } from "../../../../components/ListRow";
 
 const POLL_MS = 3000;
 
@@ -28,7 +32,32 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [reviews, setReviews] = useState<PrReviewOut[]>([]);
+  const [reviewRepo, setReviewRepo] = useState<RepoOut | null>(null);
+  const [pendingApprovals, setPendingApprovals] = useState<number | null>(null);
   const hl = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const reviewsInFlight = useRef(false);
+
+  const loadReviews = useCallback(
+    async (list: RepoOut[]) => {
+      if (reviewsInFlight.current) return;
+      reviewsInFlight.current = true;
+      try {
+        const per = await Promise.all(
+          list.slice(0, 20).map(async (rp) => {
+            const r = await apiFetch(`${base}/repos/${rp.id}/reviews?limit=5`, { credentials: "include" });
+            return r.ok ? ((await r.json()) as PrReviewOut[]) : [];
+          }),
+        );
+        setReviews(per.flat().sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 8));
+      } catch {
+        /* best effort */
+      } finally {
+        reviewsInFlight.current = false;
+      }
+    },
+    [base],
+  );
 
   const load = useCallback(async () => {
     try {
@@ -44,13 +73,17 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
         setNotConnected(true);
         setRepos([]);
       } else if (!rr.ok) throw new Error(`Request failed (${rr.status})`);
-      else setRepos(await rr.json());
+      else {
+        const list: RepoOut[] = await rr.json();
+        setRepos(list);
+        loadReviews(list);
+      }
       if (jr.ok) setJobs(await jr.json());
       setError(null);
     } catch (e) {
       setError((e as Error).message);
     }
-  }, [base]);
+  }, [base, loadReviews]);
 
   useEffect(() => {
     let live = true;
@@ -66,6 +99,10 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
         if (live && org) {
           setRole(org.role);
           setOrgName(org.name);
+          if (org.role === "owner") {
+            const ar = await apiFetch(`${base}/approvals?status=pending`, { credentials: "include" });
+            if (live && ar.ok) setPendingApprovals(((await ar.json()) as unknown[]).length);
+          }
         }
       })
       .catch(() => {});
@@ -74,7 +111,7 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
       live = false;
       clearTimeout(hl.current);
     };
-  }, [orgId, load]);
+  }, [orgId, base, load]);
 
   const shouldPoll =
     !signedOut &&
@@ -88,6 +125,28 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
     }, POLL_MS);
     return () => clearInterval(t);
   }, [shouldPoll, load]);
+
+  async function toggleReview(repoId: string, next: boolean) {
+    const patch = (v: boolean) =>
+      setRepos((prev) => prev && prev.map((x) => (x.id === repoId ? { ...x, auto_review_prs: v } : x)));
+    setRowErrors((p) => ({ ...p, [repoId]: "" }));
+    patch(next);
+    try {
+      const r = await apiFetch(`${base}/repos/${repoId}`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ auto_review_prs: next }),
+      });
+      if (!r.ok) {
+        patch(!next);
+        setRowErrors((p) => ({ ...p, [repoId]: `Could not change auto-review (${r.status}).` }));
+      }
+    } catch {
+      patch(!next);
+      setRowErrors((p) => ({ ...p, [repoId]: "Could not reach the server." }));
+    }
+  }
 
   function onConnected(repo: RepoOut) {
     setRepos((prev) => [...(prev ?? []), repo]);
@@ -137,6 +196,16 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
               <ButtonLink href={`/orgs/${orgId}/chat`} variant="ghost">
                 Chat
               </ButtonLink>
+              {isOwner && (
+                <ButtonLink href={`/orgs/${orgId}/approvals`} variant="ghost">
+                  Approvals
+                  {!!pendingApprovals && (
+                    <span className="inline-flex min-w-6 items-center justify-center rounded-pill bg-accent px-xs text-xs font-bold text-light">
+                      {pendingApprovals}
+                    </span>
+                  )}
+                </ButtonLink>
+              )}
               {isOwner && (
                 <div className="hidden md:block">
                   <Button type="button" onClick={() => setDialogOpen(true)}>
@@ -212,6 +281,9 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
                     error={rowErrors[repo.id]}
                     highlight={highlightId === repo.id}
                     onReindex={() => reindex(repo.id)}
+                    canToggleReview={isOwner}
+                    onToggleReview={(v) => toggleReview(repo.id, v)}
+                    onReviewPr={() => setReviewRepo(repo)}
                   />
                 </li>
               ))}
@@ -233,6 +305,39 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
           </>
         )}
 
+        {repos && repos.length > 0 && (
+          <section className="flex flex-col gap-md">
+            <h2 className="text-xl font-bold tracking-tight">Recent PR reviews</h2>
+            {reviews.length === 0 ? (
+              <div className="flex">
+                <EmptyRow label="No PR reviews yet" />
+              </div>
+            ) : (
+              <ul className="grid grid-cols-1 gap-md md:grid-cols-2 xl:grid-cols-3" data-testid="reviews">
+                {reviews.map((rv) => {
+                  const name = repos.find((x) => x.id === rv.repository_id)?.full_name ?? "repository";
+                  return (
+                    <li key={rv.id}>
+                      <ListRow
+                        title={`${name}#${rv.pr_number}`}
+                        subtitle={rv.skip_reason ?? (rv.findings.length ? `${rv.findings.length} findings` : undefined)}
+                        accent="PR"
+                        accentClass="bg-status-pending text-status-pending-text"
+                        trailing={
+                          <>
+                            <ReviewStatusPill status={rv.status} />
+                            <RelativeTime iso={rv.created_at} className="text-sm text-muted" />
+                          </>
+                        }
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        )}
+
         {ready && (
           <JobsList
             jobs={jobs}
@@ -243,6 +348,18 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
           />
         )}
       </Panel>
+      {reviewRepo && (
+        <ReviewPrDialog
+          orgId={orgId}
+          repoId={reviewRepo.id}
+          repoName={reviewRepo.full_name}
+          onClose={() => setReviewRepo(null)}
+          onSubmitted={(rv) => {
+            setReviews((p) => [rv, ...p.filter((x) => x.id !== rv.id)].slice(0, 8));
+            if (rv.status === "awaiting_approval") setPendingApprovals((n) => (n ?? 0) + 1);
+          }}
+        />
+      )}
       {dialogOpen && (
         <ConnectRepoDialog
           orgId={orgId}

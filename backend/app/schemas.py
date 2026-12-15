@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.models import Role
 
@@ -104,16 +104,53 @@ class RepoOut(BaseModel):
     is_private: bool = Field(
         description="Private repos are never sent to providers that may train on data"
     )
+    auto_review_prs: bool = Field(
+        default=False, description="Create a PR review draft automatically on PR webhooks"
+    )
     document_count: int
     chunk_count: int
     last_job: JobSummary | None = None
     created_at: datetime
 
 
-class RepoPrivacyUpdate(BaseModel):
-    is_private: bool = Field(
-        description="true always allowed; false rejected (409) if GitHub reports the repo private"
+class RepoUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    is_private: bool | None = Field(
+        default=None,
+        description="true always allowed; false rejected (409) if GitHub reports the repo private",
     )
+    auto_review_prs: bool | None = Field(
+        default=None, description="Enable or disable automatic PR review drafts for this repo"
+    )
+
+    @model_validator(mode="after")
+    def _at_least_one(self):
+        if self.is_private is None and self.auto_review_prs is None:
+            raise ValueError("provide is_private and/or auto_review_prs")
+        return self
+
+
+class PrReviewOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    repository_id: uuid.UUID
+    pr_number: int
+    head_sha: str
+    status: str = Field(
+        description="queued | running | awaiting_approval | posted | rejected | superseded | "
+        "skipped | failed"
+    )
+    trigger: str = Field(description="webhook | manual")
+    agent_run_id: uuid.UUID | None = None
+    tool_call_id: uuid.UUID | None = Field(
+        default=None, description="The pending post_pr_comment call awaiting approval, if any"
+    )
+    findings: list[dict[str, Any]] = Field(default_factory=list)
+    skip_reason: str | None = None
+    created_at: datetime
+    updated_at: datetime
 
 
 class RepoConnectOut(BaseModel):
@@ -360,6 +397,22 @@ class ToolCallOut(BaseModel):
     decision: Literal["approve", "reject"] | None = None
     decided_by: uuid.UUID | None = None
     decision_reason: str | None = None
+
+
+class ApprovalContextOut(BaseModel):
+    """What an owner needs to decide on one pending write, built from stored data only."""
+
+    tool_call_id: uuid.UUID
+    repo_full_name: str | None = None
+    pr_number: int | None = Field(default=None, description="post_pr_comment only")
+    pr_url: str | None = Field(
+        default=None, description="Built from the stored repository name, never model output"
+    )
+    comment_body: str | None = Field(default=None, description="Draft comment (redacted)")
+    review: PrReviewOut | None = None
+    diff: str | None = Field(default=None, description="Stored PR diff, redacted, max 200000 chars")
+    diff_source: Literal["stored", "unavailable"] = "unavailable"
+    diff_truncated: bool = False
 
 
 class RejectRequest(BaseModel):

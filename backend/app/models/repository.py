@@ -52,6 +52,10 @@ class Repository(IdMixin, TimestampMixin, Base):
     access_status: Mapped[str] = mapped_column(
         default="active", server_default=text("'active'")
     )
+    # Opt-in: webhook-triggered PR reviews spend model quota, so they are off by default.
+    auto_review_prs: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false")
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

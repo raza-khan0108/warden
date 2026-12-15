@@ -7,6 +7,7 @@ after that, every query uses the matched row's own org_id.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from typing import Any
 
@@ -15,7 +16,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.models import IngestionJob, Repository
-from app.services import chunking
+from app.services import chunking, pr_reviews
 from app.services import repos as repo_svc
 from app.services.github_app import GitHubError
 
@@ -225,8 +226,52 @@ def handle_issue_event(db: Session, event: str, payload: dict[str, Any],
     if number is None:
         raise MalformedPayload("missing issue/PR number")
 
+    review_head = _review_head(event, payload) if event == "pull_request" else None
+
     handled = False
     for repo in _connected_repos(db, github_repo_id):
         if _enqueue_dedup(db, repo, "issues", {"numbers": [number], **extra}, delivery_id):
             handled = True
+        if review_head is not None and repo.auto_review_prs:
+            if _auto_review(db, repo, number, review_head, payload):
+                handled = True
     return "handled" if handled else "ignored"
+
+
+REVIEW_ACTIONS = {"opened", "reopened", "synchronize", "ready_for_review"}
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _review_head(event: str, payload: dict[str, Any]) -> str | None:
+    """Head SHA to review, or None when this pull_request event must not trigger a review
+    (wrong action, draft, not open, or a head SHA that is not 40 hex chars)."""
+    if event != "pull_request" or payload.get("action") not in REVIEW_ACTIONS:
+        return None
+    pr = payload.get("pull_request")
+    if not isinstance(pr, dict) or pr.get("draft") is not False and pr.get("draft") is not None:
+        return None
+    if pr.get("state") != "open":
+        return None
+    head = pr.get("head")
+    sha = head.get("sha") if isinstance(head, dict) else None
+    if not isinstance(sha, str) or not _SHA_RE.fullmatch(sha.lower()):
+        log.warning("pull_request event with invalid head sha ignored")
+        return None
+    return sha.lower()
+
+
+def _auto_review(db: Session, repo: Repository, number: int, head_sha: str,
+                 payload: dict[str, Any] | None = None) -> bool:
+    """Create (once per SHA) and enqueue a review. A failed enqueue leaves the review `failed`
+    with a fixed reason; a redelivery then re-enqueues it (see services/pr_reviews.py)."""
+    pr = (payload or {}).get("pull_request")
+    try:
+        _, outcome = pr_reviews.submit(
+            db, repo.org_id, repo, number, head_sha, "webhook",
+            pr_reviews.parse_github_time(pr.get("updated_at") if isinstance(pr, dict) else None),
+        )
+    except Exception:  # noqa: BLE001 - review trouble must not fail the ingestion webhook
+        db.rollback()
+        log.exception("auto review request failed for repo %s", repo.id)
+        return False
+    return outcome in ("created", "requeued")
