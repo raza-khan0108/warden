@@ -14,7 +14,7 @@ Specs: `docs/architecture.md` (design, data model), `docs/v1-scope.md` (scope, 6
 | 3 | Retrieval/chat: hybrid search, streaming chat + citations, code viewer, diagram agent, tracing, retrieval evals | **Built, verified live 2026-12-13, uncommitted.** Answer quality unverified (no Anthropic key) |
 | 4 | MCP gateway + policy engine, approvals API, audit log, agent loop | **Built, uncommitted.** Offline-tested (786 pass); real GitHub write path never run |
 | 5 | PR review agent, approval inbox, status sync | **Done and verified live 2026-12-16** (see Week 5 section) |
-| 6 | evals/hardening | **In progress.** Part A (Week 5 gaps) done 2026-12-16, committed locally. Parts B (evals), C (hardening), D (docs/deploy/demo) next |
+| 6 | evals/hardening | **In progress.** Part A done and pushed; Part B (evals) B1 tables + B2 loader done, B3 runner next; C (hardening), D (docs/deploy/demo) after |
 
 `main` is at `4710dee` (UI refresh), after `6318c8f` (Week 1 close-out) and `ae12b21` (Week 1).
 CI (`.github/workflows/ci.yml`) is green on `main`.
@@ -560,6 +560,27 @@ then PR-review evals, then the domain fix.
   been run against real GitHub (offline tests only).
 - Still open from Week 5: UI states only seen as text, supersede via the webhook path, provider JSON compliance, Decided tab and phone
   repos page screenshots.
+
+**Part B: evals (started 2026-12-16; plan approved, CLI first, dashboard page deferred).**
+- **B1 (commit `5721269`):** migration `0018`: `eval_sets`, `eval_cases`, `eval_runs`, `eval_results`, all org-scoped; composite
+  `(org_id, ...)` foreign keys keep a child row in its parent's org; check constraints on kind/split/status/rank/faithfulness. Applied to
+  the dev DB (now at 0018).
+- **B2 (loader):** `python -m app.evals.loader --org <uuid> [--repo <uuid>] [--set retrieval-core] [--update] [--json]` loads
+  `app/evals/cases.jsonl` idempotently (slug = case id; changed cases are reported and only overwritten with `--update`, keeping the row
+  id; orphans reported, never deleted). `load_cases_from_db` gives the runner DB cases. Dev DB: set `retrieval-core`, 33 cases (18 tune, 15
+  heldout). 14 tests in `tests/test_eval_loader.py`.
+- **`cases.jsonl` now has `line_range` on all 33 cases**, taken from the fresh index (each path+symbol mapped to exactly one chunk; two
+  short ones checked by hand). The ranges are tied to the code at the indexed sha: if those functions move, re-derive them.
+- **New retrieval baseline (2026-12-16, repo re-indexed at `4453c6f`: 295 docs, 2722 chunks, local jina, all 33 cases):**
+  recall@1/3/5/10 = **33.3 / 57.6 / 75.8 / 87.9 %**, MRR@5 **0.485**. Before the re-index (stale index at `00ff813`) it was
+  42.4 / 75.8 / 87.9 / 97.0 % and MRR 0.605. Identical with and without `line_range`, so the drop is the index, not the ranges.
+  Cause: 14 of 33 cases have a TEST file ranked first (about 190 tests were added in Week 5 and Part A, and a test naming the same
+  function outranks the code); 8 misses at k=5 (`chunk-containers`, `ingest-idempotent`, `h-policy-tighten-only`, `h-redact-text`,
+  `h-enqueue-job`, `h-is-weak`, `h-breaker-probe`, `h-cooldown`). Nothing was tuned. Retrieval tuning is a separate task and must use
+  only the tune split; candidate ideas (not done): down-rank or default-filter test files, as chat already filters issues/PRs. Chat
+  retrieval is user-facing, so that needs your call.
+- **Next:** B3 runner that persists `eval_runs`/`eval_results` with a version stamp (code sha, prompt versions, embedder, indexed sha),
+  then the chat runner + faithfulness judge (measure judge variance first), PR-review cases, API routes, CLI report.
 
 ## Working agreements (from this project's sessions)
 - Plan mode first for anything touching the data model, auth/tenancy, or MCP gateway; wait for approval.
