@@ -28,7 +28,11 @@ class CasesError(Exception):
     pass
 
 
-def load_cases(path: Path | str = DEFAULT_CASES) -> list[dict[str, Any]]:
+def load_cases(
+    path: Path | str = DEFAULT_CASES, *, allow_refusal: bool = False
+) -> list[dict[str, Any]]:
+    """Parse and validate a cases file. `allow_refusal` (chat sets only) lets a case set
+    `"expect_refusal": true` and then it must NOT carry an expected_path."""
     p = Path(path)
     if not p.is_file():
         raise CasesError(f"cases file not found: {p}")
@@ -43,7 +47,14 @@ def load_cases(path: Path | str = DEFAULT_CASES) -> list[dict[str, Any]]:
             raise CasesError(f"{p}:{n}: invalid JSON ({e.msg})") from None
         if not isinstance(c, dict):
             raise CasesError(f"{p}:{n}: case must be an object")
-        for key in ("id", "question", "expected_path"):
+        refusal = c.get("expect_refusal")
+        if refusal is not None and not isinstance(refusal, bool):
+            raise CasesError(f"{p}:{n}: 'expect_refusal' must be true or false")
+        if refusal and not allow_refusal:
+            raise CasesError(f"{p}:{n}: 'expect_refusal' is only allowed in a chat set")
+        if refusal and c.get("expected_path") is not None:
+            raise CasesError(f"{p}:{n}: an expect_refusal case must not have 'expected_path'")
+        for key in ("id", "question") if refusal else ("id", "question", "expected_path"):
             if not isinstance(c.get(key), str) or not c[key].strip():
                 raise CasesError(f"{p}:{n}: missing or empty '{key}'")
         sym = c.get("expected_symbol")

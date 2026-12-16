@@ -1,7 +1,17 @@
 """Import app/evals/cases.jsonl into eval_sets / eval_cases (idempotent, org-scoped).
 
-    python -m app.evals.loader --org <uuid> [--repo <uuid>] [--set retrieval-core]
-        [--cases path] [--update] [--json]
+    python -m app.evals.loader --org <uuid> [--repo <uuid>] [--kind retrieval|chat]
+        [--set retrieval-core] [--cases path] [--update] [--json]
+
+Chat set (answers + citations + refusals, scored by app.evals.chat_runner):
+
+    python -m app.evals.loader --org <uuid> --kind chat --set chat-core \\
+        --cases app/evals/chat_cases.jsonl
+
+(`--kind chat` alone defaults to set chat-core and that file.) chat_cases.jsonl is generated
+from cases.jsonl by `python -m app.evals.build_chat_cases`. A chat case may set
+`"expect_refusal": true` and then has no expected_path (expected_chunks is [] and
+spec = {"expect_refusal": true}); everywhere else expected_path is required.
 
 One eval_sets row per (org_id, name); one eval_cases row per (eval_set_id, slug). Re-running is
 safe: identical slugs are "unchanged", differing slugs are "changed" and left alone unless
@@ -27,6 +37,9 @@ from app.evals.retrieval import DEFAULT_CASES, CasesError, load_cases
 from app.models import EvalCase, EvalSet, Organization, Repository
 
 DEFAULT_SET = "retrieval-core"
+DEFAULT_CHAT_SET = "chat-core"
+DEFAULT_CHAT_CASES = Path(__file__).with_name("chat_cases.jsonl")
+KINDS = ("retrieval", "chat")
 
 
 class LoaderError(Exception):
@@ -34,6 +47,8 @@ class LoaderError(Exception):
 
 
 def _expected_chunks(c: dict[str, Any]) -> list[dict[str, Any]]:
+    if not c.get("expected_path"):  # expect_refusal case
+        return []
     lr = c.get("line_range")
     return [
         {
@@ -49,20 +64,23 @@ def _row(c: dict[str, Any]) -> dict[str, Any]:
         "question": c["question"],
         "expected_chunks": _expected_chunks(c),
         "split": c.get("split", "tune"),
+        "spec": {"expect_refusal": True} if c.get("expect_refusal") else {},
     }
 
 
 def _get_or_create_set(
-    db, org_id: uuid.UUID, name: str, repo_id: uuid.UUID | None
+    db, org_id: uuid.UUID, name: str, repo_id: uuid.UUID | None, kind: str = "retrieval"
 ) -> EvalSet:
     db.execute(
         insert(EvalSet)
-        .values(id=uuid.uuid4(), org_id=org_id, name=name, kind="retrieval", repository_id=repo_id)
+        .values(id=uuid.uuid4(), org_id=org_id, name=name, kind=kind, repository_id=repo_id)
         .on_conflict_do_nothing(index_elements=["org_id", "name"])
     )
     es = db.scalar(select(EvalSet).where(EvalSet.org_id == org_id, EvalSet.name == name))
     if es is None:  # pragma: no cover - conflict row vanished mid-transaction
         raise LoaderError("eval set could not be created")
+    if es.kind != kind:
+        raise LoaderError(f"eval set {name!r} already exists with kind {es.kind!r}, not {kind!r}")
     return es
 
 
@@ -74,8 +92,11 @@ def load_into_db(
     set_name: str = DEFAULT_SET,
     repo_id: uuid.UUID | None = None,
     update_changed: bool = False,
+    kind: str = "retrieval",
 ) -> dict[str, Any]:
     """Load already-validated cases. Commits on success, rolls back and re-raises on error."""
+    if kind not in KINDS:
+        raise LoaderError(f"unsupported eval set kind {kind!r} (expected one of {KINDS})")
     try:
         if db.scalar(select(Organization.id).where(Organization.id == org_id)) is None:
             raise LoaderError(f"organization not found: {org_id}")
@@ -83,7 +104,7 @@ def load_into_db(
             select(Repository.id).where(Repository.id == repo_id, Repository.org_id == org_id)
         ) is None:
             raise LoaderError(f"repository not found in this organization: {repo_id}")
-        es = _get_or_create_set(db, org_id, set_name, repo_id)
+        es = _get_or_create_set(db, org_id, set_name, repo_id, kind)
 
         wanted = {c["id"]: _row(c) for c in cases}
         existing = {
@@ -101,7 +122,7 @@ def load_into_db(
                     [
                         {
                             "id": uuid.uuid4(), "org_id": org_id, "eval_set_id": es.id,
-                            "slug": s, "expected_answer": None, "spec": {}, **wanted[s],
+                            "slug": s, "expected_answer": None, **wanted[s],
                         }
                         for s in missing
                     ]
@@ -122,8 +143,8 @@ def load_into_db(
             if slug in created:
                 continue
             row = rows[slug]
-            if (row.question, row.expected_chunks, row.split) == (
-                want["question"], want["expected_chunks"], want["split"],
+            if (row.question, row.expected_chunks, row.split, row.spec) == (
+                want["question"], want["expected_chunks"], want["split"], want["spec"],
             ):
                 unchanged.append(slug)
                 continue
@@ -159,7 +180,8 @@ def load_file(
     **kw: Any,
 ) -> dict[str, Any]:
     """Parse + validate (CasesError on bad input, nothing written), then load."""
-    return load_into_db(db, org_id, load_cases(path), **kw)
+    kind = kw.get("kind", "retrieval")
+    return load_into_db(db, org_id, load_cases(path, allow_refusal=kind == "chat"), **kw)
 
 
 def load_cases_from_db(
@@ -177,16 +199,17 @@ def load_cases_from_db(
     out = []
     for r in rows:
         ch = (r.expected_chunks or [{}])[0]
-        out.append(
-            {
-                "id": r.slug,
-                "question": r.question,
-                "expected_path": ch.get("path"),
-                "expected_symbol": ch.get("symbol"),
-                "line_range": ch.get("line_range"),
-                "split": r.split,
-            }
-        )
+        case = {
+            "id": r.slug,
+            "question": r.question,
+            "expected_path": ch.get("path"),
+            "expected_symbol": ch.get("symbol"),
+            "line_range": ch.get("line_range"),
+            "split": r.split,
+        }
+        if (r.spec or {}).get("expect_refusal"):
+            case["expect_refusal"] = True  # key only present for refusal cases
+        out.append(case)
     return out
 
 
@@ -205,19 +228,25 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m app.evals.loader", description=__doc__)
     ap.add_argument("--org", required=True, type=uuid.UUID, help="organization uuid")
     ap.add_argument("--repo", type=uuid.UUID, help="repository uuid (must be in --org)")
-    ap.add_argument("--set", dest="set_name", default=DEFAULT_SET)
-    ap.add_argument("--cases", default=str(DEFAULT_CASES))
+    ap.add_argument("--kind", choices=KINDS, default="retrieval")
+    ap.add_argument("--set", dest="set_name", default=None,
+                    help="set name (default retrieval-core, or chat-core for --kind chat)")
+    ap.add_argument("--cases", default=None,
+                    help="cases file (default cases.jsonl, or chat_cases.jsonl for --kind chat)")
     ap.add_argument("--update", action="store_true", help="overwrite changed cases in place")
     ap.add_argument("--json", action="store_true", help="emit JSON instead of a table")
     args = ap.parse_args(argv)
+    chat = args.kind == "chat"
+    set_name = args.set_name or (DEFAULT_CHAT_SET if chat else DEFAULT_SET)
+    cases_path = args.cases or str(DEFAULT_CHAT_CASES if chat else DEFAULT_CASES)
 
     from app.db import SessionLocal
 
     try:
         with SessionLocal() as db:
             summary = load_file(
-                db, args.org, args.cases, set_name=args.set_name, repo_id=args.repo,
-                update_changed=args.update,
+                db, args.org, cases_path, set_name=set_name, repo_id=args.repo,
+                update_changed=args.update, kind=args.kind,
             )
     except (CasesError, LoaderError) as e:
         print(f"error: {e}", file=sys.stderr)

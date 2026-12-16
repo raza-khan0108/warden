@@ -63,8 +63,11 @@ def build_stamp(
     ks: tuple[int, ...] | list[int],
     k: int,
     n_cases: int,
+    chat: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """Pure. Returns (config jsonb, one-line agent_version). Deterministic, no secrets."""
+    """Pure. Returns (config jsonb, one-line agent_version). Deterministic, no secrets.
+    `chat` (chat runner only): provider chain, prompt version and chat search params; goes to
+    config['chat'] and is appended to the one-line version."""
     code = (code_sha or "").strip() or "unknown"
     indexed = sorted({s for s in indexed_shas if s})
     config = {
@@ -81,12 +84,19 @@ def build_stamp(
         "k": k,
         "n_cases": n_cases,
     }
+    if chat is not None:
+        config["chat"] = chat
     idx = ",".join(s[:12] for s in indexed) or "none"
     line = (
         f"code={code[:12]} idx={idx} emb={embedder_name}/{embedder_model}/{embedder_dim} "
         f"rrf={rrf_k} vw={vec_weight} fw={fts_weight} rerank={'on' if rerank else 'off'} "
         f"chat=v{chat_prompt_version} pr=v{pr_review_prompt_version}"
     )
+    if chat is not None:
+        line += (
+            f" llm={'>'.join(chat.get('providers') or []) or 'none'} top_k={chat.get('top_k')} "
+            f"max_dist={chat.get('max_distance')} max_out={chat.get('max_answer_tokens')}"
+        )
     return config, line
 
 
@@ -102,14 +112,14 @@ def _redact_err(e: BaseException) -> str:
     return redact_exception(e)
 
 
-def _scoped_set(db, org_id: uuid.UUID, set_name: str) -> EvalSet:
+def _scoped_set(db, org_id: uuid.UUID, set_name: str, kind: str = "retrieval") -> EvalSet:
     if db.scalar(select(Organization.id).where(Organization.id == org_id)) is None:
         raise RunnerError(f"organization not found: {org_id}")
     es = db.scalar(select(EvalSet).where(EvalSet.org_id == org_id, EvalSet.name == set_name))
     if es is None:
         raise RunnerError(f"eval set not found in this organization: {set_name!r}")
-    if es.kind != "retrieval":
-        raise RunnerError(f"eval set {set_name!r} has kind {es.kind!r}, expected 'retrieval'")
+    if es.kind != kind:
+        raise RunnerError(f"eval set {set_name!r} has kind {es.kind!r}, expected {kind!r}")
     return es
 
 
