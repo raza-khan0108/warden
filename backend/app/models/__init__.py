@@ -7,6 +7,7 @@ from app.models.chunk import Chunk
 from app.models.conversation import Conversation
 from app.models.diagram_cache import DiagramCache
 from app.models.document import Document
+from app.models.eval import EvalCase, EvalResult, EvalRun, EvalSet
 from app.models.ingestion_job import IngestionJob
 from app.models.integration import Integration
 from app.models.llm_cache import LLMCache
@@ -31,6 +32,10 @@ __all__ = [
     "Conversation",
     "DiagramCache",
     "Document",
+    "EvalCase",
+    "EvalResult",
+    "EvalRun",
+    "EvalSet",
     "IngestionJob",
     "Integration",
     "LLMCache",
