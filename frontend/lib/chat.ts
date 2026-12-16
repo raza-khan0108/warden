@@ -184,25 +184,60 @@ export function citationLabel(c: Pick<Citation, "path" | "sha" | "start_line" | 
 
 export type TextPart = { text: string; citation?: Citation };
 
-/** Split answer text on inline [path@sha7:start-end] markers; markers matching a citation become links. */
+type CiteTarget = { path: string; sha: string | null; start: number; end: number };
+
+/** The parts of one bracketed marker: "[a.py@abc1234:1-5]", "[a.py@1-5]", "[a.py@abc1234:1-5, 9-12]". */
+function markerParts(inner: string): CiteTarget[] {
+  const out: CiteTarget[] = [];
+  let path: string | null = null;
+  for (const raw of inner.split(",")) {
+    const piece = raw.trim();
+    let rest: string;
+    const at = piece.lastIndexOf("@");
+    if (at >= 0) {
+      path = piece.slice(0, at).trim().replace(/^\d+[†‡*]/, "");
+      rest = piece.slice(at + 1).trim();
+    } else if (path && /^\d+(?:-\d+)?$/.test(piece)) {
+      rest = piece; // same file again
+    } else continue;
+    const m = /^(?:([0-9a-fA-F]{7,40}):)?(\d+)(?:-(\d+))?$/.exec(rest);
+    if (!m || !path) continue;
+    out.push({ path, sha: m[1] ?? null, start: Number(m[2]), end: Number(m[3] ?? m[2]) });
+  }
+  return out;
+}
+
+/** Mirror of the backend resolver: the one cited chunk a marker names (same path, line range equal to
+ *  or inside the chunk's; a wrong or missing sha is tolerated), else null. Never guesses. */
+function resolveCitation(t: CiteTarget, citations: Citation[]): Citation | null {
+  if (t.start > t.end) return null;
+  let cands = citations.filter((c) => c.path === t.path);
+  if (t.sha) {
+    const narrow = cands.filter((c) => c.sha.toLowerCase().startsWith(t.sha!.toLowerCase().slice(0, 7)));
+    if (narrow.length) cands = narrow;
+  }
+  const exact = cands.filter((c) => c.start_line === t.start && c.end_line === t.end);
+  if (exact.length) return exact.length === 1 ? exact[0] : null;
+  const inside = cands.filter((c) => c.start_line <= t.start && t.end <= c.end_line);
+  return inside.length === 1 ? inside[0] : null;
+}
+
+/** Split answer text on inline citation markers; markers that resolve to a citation become links.
+ *  A bracket holding several parts yields one link per part that resolves. */
 export function splitCitations(text: string, citations: Citation[]): TextPart[] {
-  const re = /\[([^\[\]\s@]+)@([0-9a-fA-F]{7,40}):(\d+)-(\d+)\]/g;
+  const re = /[\[【]([^\[\]【】\n]*@[^\[\]【】\n]*)[\]】]/g;
   const parts: TextPart[] = [];
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {
-    const [raw, path, sha, s, e] = m;
-    const cit = citations.find(
-      (c) =>
-        c.path === path &&
-        c.sha.toLowerCase().startsWith(sha.toLowerCase().slice(0, 7)) &&
-        c.start_line === Number(s) &&
-        c.end_line === Number(e),
-    );
-    if (!cit) continue;
+    const resolved = markerParts(m[1]).map((t) => resolveCitation(t, citations));
+    if (!resolved.some((c) => c)) continue;
     if (m.index > last) parts.push({ text: text.slice(last, m.index) });
-    parts.push({ text: raw, citation: cit });
-    last = m.index + raw.length;
+    resolved.forEach((cit, i) => {
+      if (i > 0) parts.push({ text: " " });
+      if (cit) parts.push({ text: `[${cit.path}@${cit.sha.slice(0, 7)}:${cit.start_line}-${cit.end_line}]`, citation: cit });
+    });
+    last = m.index + m[0].length;
   }
   if (last < text.length) parts.push({ text: text.slice(last) });
   return parts;

@@ -116,6 +116,35 @@ describe("citation helpers", () => {
     expect(long.startsWith("…")).toBe(true);
     expect(long.endsWith("f.py@abcdef1:10-20")).toBe(true);
   });
+  test("splitCitations tolerates a wrong or missing sha, a narrowed range and a source-number prefix", () => {
+    for (const marker of [
+      "[backend/app/api/github.py@0123456:10-20]",
+      "[backend/app/api/github.py@10-20]",
+      "[backend/app/api/github.py@abcdef1:12-15]",
+      "【5†backend/app/api/github.py@abcdef1:10-20】",
+    ]) {
+      const parts = splitCitations(`See ${marker}.`, [c]);
+      expect(parts.filter((p) => p.citation)).toHaveLength(1);
+      expect(parts.find((p) => p.citation)!.text).toBe("[backend/app/api/github.py@abcdef1:10-20]");
+    }
+  });
+  test("splitCitations links each resolvable part of a list and never guesses", () => {
+    const d = { ...c, path: "b.py", chunk_id: "k2", start_line: 30, end_line: 40 };
+    const parts = splitCitations(
+      "See [backend/app/api/github.py@abcdef1:10-12, b.py@abcdef1:31-33, nope.py@abcdef1:1-2].",
+      [c, d],
+    );
+    expect(parts.filter((p) => p.citation).map((p) => p.citation!.chunk_id)).toEqual(["k1", "k2"]);
+    // ambiguous: 12-14 sits inside both same-path chunks, so no link
+    const e = { ...c, chunk_id: "k3", start_line: 12, end_line: 30 };
+    expect(
+      splitCitations("[backend/app/api/github.py@13-14]", [c, e]).filter((p) => p.citation),
+    ).toHaveLength(0);
+    // start="1" end="5" attributes are not citations
+    expect(
+      splitCitations('[backend/app/api/github.py@abcdef1 start="10" end="20"]', [c]).filter((p) => p.citation),
+    ).toHaveLength(0);
+  });
   test("splitCitations links only matching markers", () => {
     const parts = splitCitations(
       "See [backend/app/api/github.py@abcdef1:10-20] and [other.py@abcdef1:1-2].",

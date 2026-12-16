@@ -135,16 +135,65 @@ def test_injection_in_history_does_not_break_alternation(db, client_for, world, 
 def test_citation_wrong_sha_and_off_by_one_dropped():
     h = _hit()
     for bad in (
-        "[api/github.py@abcdef1:1-5]",  # sha7 differs in last char
-        "[api/github.py@abcdef0:2-5]",
-        "[api/github.py@abcdef0:1-4]",
-        "[api/github.py@abcdef0:1-6]",
+        "[api/github.py@abcdef0:1-6]",  # runs past the chunk
+        "[api/github.py@abcdef0:0-5]",
         "[API/github.py@abcdef0:1-5]",  # path case
-        "[api/github.py@abcdef0:5-1]",
+        "[api/github.py@abcdef0:5-1]",  # reversed
+        "[other/github.py@abcdef0:1-5]",  # path not sent
     ):
         assert chat_svc.extract_citations(bad, [h]) == ([], 1), bad
     ok, dropped = chat_svc.extract_citations("[api/github.py@abcdef0:1-5]", [h])
     assert len(ok) == 1 and dropped == 0
+
+
+def test_citation_tolerates_wrong_sha_missing_sha_and_narrowed_range():
+    h = _hit()
+    for text_ in (
+        "[api/github.py@abcdef1:1-5]",  # sha7 differs: the path and range name one chunk
+        "[api/github.py@0123456:1-5]",  # the old prompt's example sha, copied
+        f"[api/github.py@{SHA}:1-5]",  # full 40-char sha
+        "[api/github.py@1-5]",  # no sha
+        "[api/github.py@abcdef0:2-4]",  # narrowed inside the chunk
+        "【5†api/github.py@abcdef0:1-5】",  # source number glued to the path
+    ):
+        ok, dropped = chat_svc.extract_citations(text_, [h])
+        assert len(ok) == 1 and dropped == 0, text_
+        assert ok[0]["path"] == "api/github.py" and ok[0]["sha"] == h.sha
+
+
+def test_citation_lists_resolve_each_part_and_drop_only_bad_parts():
+    a, b = _hit(path="a.py", start=1, end=10), _hit(path="b.py", start=20, end=30)
+    ok, dropped = chat_svc.extract_citations("[a.py@abcdef0:1-5, b.py@abcdef0:22-25]", [a, b])
+    assert {c["path"] for c in ok} == {"a.py", "b.py"} and dropped == 0
+    ok, dropped = chat_svc.extract_citations("[a.py@abcdef0:1-5, nope.py@abcdef0:1-5]", [a, b])
+    assert [c["path"] for c in ok] == ["a.py"] and dropped == 1
+    ok, dropped = chat_svc.extract_citations("[a.py@abcdef0:1-3, 6-8]", [a])  # same file again
+    assert [c["path"] for c in ok] == ["a.py"] and dropped == 0
+
+
+def test_citation_ambiguous_or_foreign_never_guessed():
+    one, two = _hit(path="a.py", start=1, end=10), _hit(path="a.py", start=5, end=20)
+    # 6-8 lies inside both chunks: ambiguous, so dropped, not guessed
+    assert chat_svc.extract_citations("[a.py@abcdef0:6-8]", [one, two]) == ([], 1)
+    # an exact range still picks the one chunk
+    ok, dropped = chat_svc.extract_citations("[a.py@abcdef0:5-20]", [one, two])
+    assert ok[0]["start_line"] == 5 and dropped == 0
+    # a chunk that was not sent (other file) is never cited
+    assert chat_svc.extract_citations("[c.py@abcdef0:1-5]", [one, two]) == ([], 1)
+    # attribute-style text copied from a source block is not a citation
+    for text_ in ('[a.py@abcdef0 start="1" end="5"]', "[see a.py@home]", "[a@b]"):
+        assert chat_svc.extract_citations(text_, [one])[0] == [], text_
+    # a sha-less hit cannot be cited
+    assert chat_svc.extract_citations("[a.py@1-5]", [_hit(path="a.py", sha=None)])[0] == []
+
+
+def test_source_block_carries_a_copyable_cite_marker_and_prompt_uses_it():
+    h = _hit()
+    block = chat_svc.source_block(1, h)
+    assert f'cite="[api/github.py@{SHA[:7]}:1-5]"' in block
+    assert chat_svc.extract_citations(f"x [api/github.py@{SHA[:7]}:1-5]", [h])[1] == 0
+    assert "0123456" not in chat_svc.SYSTEM_PROMPT and chat_svc.PROMPT_VERSION == "4"
+    assert "cite=" not in chat_svc.source_block(1, _hit(sha=None))
 
 
 def test_citation_short_sha_is_not_a_citation():

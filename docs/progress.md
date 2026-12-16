@@ -620,6 +620,15 @@ then PR-review evals, then the domain fix.
   92.1%). It now strips a leading apology and knows more phrasings; an apology alone, or any answer with a valid citation, is not a
   refusal. `python -m app.evals.rescore_refusals --org <uuid> --run <uuid> [--apply]` re-scores stored answers with no LLM calls
   (dry-run by default); applied to `3947a4f4` (2 cases flipped, summary recomputed). 39 tests in `test_eval_chat_runner.py`.
+- **Citation fix (committed, not yet measured live):** `extract_citations` (backend `chat.py`) now resolves a marker to the one sent chunk it
+  unambiguously names: same path and a line range equal to or inside the chunk's. A wrong, copied or missing sha is tolerated; a 40-char
+  sha, a `5†` source-number prefix and bracketed lists (`[a.py@sha:1-5, b.py@sha:3-4]`, `[a.py@sha:1-3, 6-8]`) are accepted per part. Ambiguous
+  (inside two chunks), unsent paths, reversed ranges and `start="1" end="5"` attribute text are dropped, never guessed. Source blocks now carry
+  `cite="[path@sha7:start-end]"` and the prompt says to copy it (the copyable example sha is gone); `PROMPT_VERSION` 4 (answer cache is keyed
+  on it). Frontend `splitCitations` mirrors the resolver so loose markers still become chips. Offline replay of baseline `3947a4f4` (re-run
+  retrieval, no LLM): answers citing an expected-file chunk 6/32 -> 26/32 (upper bound: file-level, not lines or support). Tests: backend 1269
+  passed / 13 skipped, ruff clean; frontend 192 passed, eslint and tsc clean. NOT done: live re-run of the 39 cases (needs your OK, about
+  150k tokens), strict-vs-tolerant split in the runner, screenshot check of chips in the chat page.
 - **Next:** B4b faithfulness judge (measure variance on a fixed answer set first; privacy gate; cache by answer+chunks+prompt version),
   then PR-review cases, API routes, CLI report.
 
