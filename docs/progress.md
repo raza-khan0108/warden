@@ -14,7 +14,7 @@ Specs: `docs/architecture.md` (design, data model), `docs/v1-scope.md` (scope, 6
 | 3 | Retrieval/chat: hybrid search, streaming chat + citations, code viewer, diagram agent, tracing, retrieval evals | **Built, verified live 2026-12-13, uncommitted.** Answer quality unverified (no Anthropic key) |
 | 4 | MCP gateway + policy engine, approvals API, audit log, agent loop | **Built, uncommitted.** Offline-tested (786 pass); real GitHub write path never run |
 | 5 | PR review agent, approval inbox, status sync | **Done and verified live 2026-12-16** (see Week 5 section) |
-| 6 | evals/hardening | **In progress.** Part A done and pushed; Part B (evals) B1 tables, B2 loader, B3 retrieval runner, B4a chat runner done; B4b faithfulness judge next; C (hardening), D (docs/deploy/demo) after |
+| 6 | evals/hardening | **In progress.** Part A done and pushed; Part B (evals) B1 tables, B2 loader, B3 retrieval runner, B4a chat runner + first baseline + citation fix done and pushed (`d9e06a8`); live re-measure of citations, then B4b faithfulness judge next; C (hardening), D (docs/deploy/demo) after |
 
 `main` is at `4710dee` (UI refresh), after `6318c8f` (Week 1 close-out) and `ae12b21` (Week 1).
 CI (`.github/workflows/ci.yml`) is green on `main`.
@@ -629,8 +629,14 @@ then PR-review evals, then the domain fix.
   retrieval, no LLM): answers citing an expected-file chunk 6/32 -> 26/32 (upper bound: file-level, not lines or support). Tests: backend 1269
   passed / 13 skipped, ruff clean; frontend 192 passed, eslint and tsc clean. NOT done: live re-run of the 39 cases (needs your OK, about
   150k tokens), strict-vs-tolerant split in the runner, screenshot check of chips in the chat page.
-- **Next:** B4b faithfulness judge (measure variance on a fixed answer set first; privacy gate; cache by answer+chunks+prompt version),
-  then PR-review cases, API routes, CLI report.
+- **Next:** (1) add a strict-vs-tolerant citation split to the chat runner, run the 39 cases live (Groq/Gemini, public repo, about 150k
+  tokens, needs your OK) and compare with baseline `3947a4f4` (prompt version differs, so `--compare` will warn: expected);
+  (2) screenshot the citation chips in the chat page (you are testing the site by hand now); (3) B4b faithfulness judge (measure variance on a
+  fixed answer set first; privacy gate; cache by answer+chunks+prompt version; label as "supported by cited chunks", not "correct");
+  (4) PR-review eval cases, API routes, CLI report; then Part C and D.
+- **Pushed 2026-12-17:** `5d8e3a5`, `3257815`, `d9e06a8` (origin/main at `d9e06a8`). CI for `d9e06a8` passed (green). `.codex/` and `AGENTS.md` stay untracked.
+- **Open items:** retrieval tuning (test files outrank code; your call); Week 5 gaps not verified live (repo cap and closed-PR vs real
+  GitHub, sweep acting on a real stuck item); 1 of 39 baseline chat cases errored (`task-advisory-lock`, Gemini "LLM connection failed").
 
 ## Working agreements (from this project's sessions)
 - Plan mode first for anything touching the data model, auth/tenancy, or MCP gateway; wait for approval.
