@@ -164,6 +164,23 @@ def test_is_refusal():
     assert not is_refusal("Here is how it works. The sources are insufficient for the rest.")
 
 
+def test_is_refusal_real_baseline_phrasings():
+    # Both were missed in baseline run 3947a4f4 and scored as answered.
+    assert is_refusal("The supplied sources are insufficient to answer the question about the "
+                      "capital city of Australia and its population.")
+    assert is_refusal("I’m sorry, but the provided sources do not contain information about "
+                      "the year the Berlin Wall fell.")
+    assert is_refusal("Unfortunately, I couldn't find that in the sources.")
+    assert is_refusal("Sorry, the sources do not cover this.")
+
+
+def test_is_refusal_apology_alone_is_not_a_refusal():
+    assert not is_refusal("I'm sorry, the handler is defined in a.py.")
+    assert not is_refusal("Unfortunately the retry loop is in worker.py.")
+    assert not is_refusal(
+        "I'm sorry, but the provided sources do not contain X [a.py@aaaaaaa:1-5].", 1)
+
+
 # ---- scoring ------------------------------------------------------------------------------
 
 
@@ -760,3 +777,33 @@ def test_real_chat_cases_file_and_cli(db, make_user, make_org, capsys):
     assert loader.main(["--org", str(org.id), "--kind", "chat", "--json"]) == 0  # defaults
     assert json.loads(capsys.readouterr().out)["unchanged"] == 39
     assert db.scalar(select(EvalSet.kind).where(EvalSet.org_id == org.id)) == "chat"
+
+
+def test_rescore_refusals_dry_run_then_apply_and_org_scoped(db, world):
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from app.evals.rescore_refusals import rescore
+
+    org, _ = world
+    out = go(db, org, fn=lambda q: "I’m sorry, but the provided sources do not contain that."
+             if q.startswith("alpha widget poem") else default_answer(q))
+    res = results(db, out["run_id"])["c5-off-answered"]
+    assert res.judge["chat"]["refused"] is True  # the fixed scorer already catches it
+    res.judge["chat"]["refused"] = False  # simulate a stale, pre-fix score
+    res.judge["chat"]["refusal_correct"] = False
+    flag_modified(res, "judge")
+    db.commit()
+
+    dry = rescore(db, org.id, out["run_id"], apply=False)
+    assert [c["case"] for c in dry["changed"]] == ["c5-off-answered"]
+    db.refresh(res)
+    assert res.judge["chat"]["refused"] is False  # dry-run wrote nothing
+
+    rescore(db, org.id, out["run_id"], apply=True)
+    db.refresh(res)
+    assert res.judge["chat"]["refused"] is True
+    assert res.judge["chat"]["refusal_correct"] is True
+    assert rescore(db, org.id, out["run_id"], apply=False)["changed"] == []
+
+    with pytest.raises(SystemExit):
+        rescore(db, uuid.uuid4(), out["run_id"], apply=False)

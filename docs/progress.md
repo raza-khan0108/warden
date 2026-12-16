@@ -610,6 +610,16 @@ then PR-review evals, then the domain fix.
   Eligible providers for this public repo: groq `openai/gpt-oss-120b`, gemini `gemini-3.5-flash-lite`. Only 1 of 6 off-topic cases (poetry)
   is refused by the weak-retrieval check; the other 5 retrieve something, so their refusal depends on the model itself.
 - **Judge policy (your decision 2026-12-17):** Groq and Gemini only, public repo only; no Anthropic.
+- **First real chat baseline (run `3947a4f4`, index `4453c6f`, 39 cases, Gemini 30 / Groq 7, 1 error `task-advisory-lock` "LLM connection
+  failed"):** answered 31, refused 7, errors 1. In-scope (32): retrieval hit 87.5%, cited-expected 18.8%, citation validity 28.0%
+  (9 valid / 24 dropped; 21 of 32 answers had no parseable citation). Off-topic refusal 100% (6/6), refusal_correct 97.4%.
+  Tokens 149,550 in / 11,054 out. Citation failures: `path@20-22` with no sha, the prompt's example sha `0123456` copied, full 40-char
+  sha, merged ranges (`@6, 127-128`), invented paths. The parser needs a 7-hex sha, so those citations are dropped. Not fixed yet.
+- **Refusal scorer fix:** `is_refusal` missed "The supplied sources are insufficient..." and "I'm sorry, but the provided sources do not
+  contain..." (a leading apology hid the phrase), so two correct off-topic refusals were scored as answered (it had reported 66.7% /
+  92.1%). It now strips a leading apology and knows more phrasings; an apology alone, or any answer with a valid citation, is not a
+  refusal. `python -m app.evals.rescore_refusals --org <uuid> --run <uuid> [--apply]` re-scores stored answers with no LLM calls
+  (dry-run by default); applied to `3947a4f4` (2 cases flipped, summary recomputed). 39 tests in `test_eval_chat_runner.py`.
 - **Next:** B4b faithfulness judge (measure variance on a fixed answer set first; privacy gate; cache by answer+chunks+prompt version),
   then PR-review cases, API routes, CLI report.
 

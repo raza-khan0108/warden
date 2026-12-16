@@ -34,6 +34,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 import time
 import uuid
@@ -99,7 +100,18 @@ _NOT_ENOUGH_PREFIXES = (
     "the sources do not", "the sources don't", "the sources provided do not",
     "the provided sources are insufficient", "the provided sources do not",
     "the provided sources don't", "the supplied sources do not", "sources are insufficient",
+    "the supplied sources are insufficient", "the supplied sources don't",
+    "the provided sources are not", "the provided sources contain no",
+    "the sources contain no", "the sources contain nothing", "no relevant information",
     "the indexed code does not", "the indexed code doesn't",
+)
+
+
+# A leading apology ("I'm sorry, but ...", "Unfortunately, ...") must not hide a refusal.
+_APOLOGY_RE = re.compile(
+    r"^(?:(?:i'm|i am|we're|we are) (?:sorry|afraid)|sorry|apologies|unfortunately|"
+    r"regrettably|sadly)[,.:;]?\s*(?:but\s*)?(?:,\s*)?(?:that\s*)?",
+    re.IGNORECASE,
 )
 
 
@@ -115,7 +127,7 @@ def is_refusal(answer: str, valid_citations: int = 0) -> bool:
         return True
     if valid_citations > 0:
         return False
-    return norm.lower().startswith(_NOT_ENOUGH_PREFIXES)
+    return _APOLOGY_RE.sub("", norm, count=1).lower().startswith(_NOT_ENOUGH_PREFIXES)
 
 
 # ---- stamp ------------------------------------------------------------------------------------
