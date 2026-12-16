@@ -125,6 +125,11 @@ def run(
                 "top1_path": hits[0].path if hits else None,
             }
         )
+    return {**summarize(results, k, ks), "results": results}
+
+
+def summarize(results: list[dict[str, Any]], k: int, ks: tuple[int, ...]) -> dict[str, Any]:
+    """Aggregate per-case results: hit rate @k, MRR over top-k, recall@each-k (shared scoring)."""
     n = len(results)
     n_hit = sum(r["hit"] for r in results)
     mrr = sum(1 / r["rank"] for r in results if r["rank"]) / n if n else 0.0
@@ -141,7 +146,6 @@ def run(
         "hit_rate": n_hit / n if n else 0.0,
         "mrr": mrr,
         "recall": recall,
-        "results": results,
     }
 
 

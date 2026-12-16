@@ -14,7 +14,7 @@ Specs: `docs/architecture.md` (design, data model), `docs/v1-scope.md` (scope, 6
 | 3 | Retrieval/chat: hybrid search, streaming chat + citations, code viewer, diagram agent, tracing, retrieval evals | **Built, verified live 2026-12-13, uncommitted.** Answer quality unverified (no Anthropic key) |
 | 4 | MCP gateway + policy engine, approvals API, audit log, agent loop | **Built, uncommitted.** Offline-tested (786 pass); real GitHub write path never run |
 | 5 | PR review agent, approval inbox, status sync | **Done and verified live 2026-12-16** (see Week 5 section) |
-| 6 | evals/hardening | **In progress.** Part A done and pushed; Part B (evals) B1 tables + B2 loader done, B3 runner next; C (hardening), D (docs/deploy/demo) after |
+| 6 | evals/hardening | **In progress.** Part A done and pushed; Part B (evals) B1 tables, B2 loader, B3 retrieval runner done, B4 chat runner + judge next; C (hardening), D (docs/deploy/demo) after |
 
 `main` is at `4710dee` (UI refresh), after `6318c8f` (Week 1 close-out) and `ae12b21` (Week 1).
 CI (`.github/workflows/ci.yml`) is green on `main`.
@@ -579,8 +579,22 @@ then PR-review evals, then the domain fix.
   `h-enqueue-job`, `h-is-weak`, `h-breaker-probe`, `h-cooldown`). Nothing was tuned. Retrieval tuning is a separate task and must use
   only the tune split; candidate ideas (not done): down-rank or default-filter test files, as chat already filters issues/PRs. Chat
   retrieval is user-facing, so that needs your call.
-- **Next:** B3 runner that persists `eval_runs`/`eval_results` with a version stamp (code sha, prompt versions, embedder, indexed sha),
-  then the chat runner + faithfulness judge (measure judge variance first), PR-review cases, API routes, CLI report.
+- **B3 (retrieval runner):** `python -m app.evals.runner --org <uuid> [--repo <uuid>] [--set retrieval-core] [--split tune|heldout|all]
+  [--ks 1,3,5,10] [--k 5] [--code-sha <sha>] [--json] [--compare previous] [--allow-fake]`. Scores the DB cases with the same functions as
+  `app.evals.retrieval` (`summarize()` was split out of `run()`; no scoring change) and writes one `eval_runs` row (committed `running`
+  before scoring, then `completed` or `failed` with a redacted error) plus one `eval_results` row per case. No chunk text is stored.
+  Each run carries a version stamp: code sha (`--code-sha` or env `WARDEN_GIT_SHA`; there is no .git in the container), indexed sha,
+  embedder, rrf_k/weights/rerank, chat and pr_review prompt versions. `--compare previous` prints deltas and flipped slugs against the
+  last completed run of the same set/split and warns when the indexed sha, embedder or search params differ. It refuses the fake
+  embedder without `--allow-fake`; an embedding mismatch aborts the run (exit 2). Exit codes: 0 ok, 2 bad input/config, 1 run failed.
+  Run it in the container with `docker compose exec -T -e WARDEN_GIT_SHA=$(git rev-parse --short HEAD) backend python -m app.evals.runner ...`.
+  16 tests in `tests/test_eval_runner.py`.
+- **B3 live check (dev DB, 2026-12-16, index `4453c6f`):** two runs, both `completed` with 33 results each. Both reproduce the baseline
+  exactly (recall@5 75.8%, MRR@5 0.485); `--compare previous` showed +0.0 on every metric and no case flipped, so the runner does not
+  change scoring and the stamp is stable. Unknown org and unknown set exit 2; no run is left `running`.
+- **Tests:** backend 1226 passed, 13 skipped, ruff clean.
+- **Next:** B4 chat runner (real chat path, citations, weak-retrieval refusal scored) and the faithfulness judge (measure its variance
+  first, privacy gate, cache), then PR-review cases, API routes, CLI report.
 
 ## Working agreements (from this project's sessions)
 - Plan mode first for anything touching the data model, auth/tenancy, or MCP gateway; wait for approval.
