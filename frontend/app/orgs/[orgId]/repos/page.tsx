@@ -184,8 +184,8 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
         title="Repositories"
         subtitle={orgName ?? undefined}
         meta={
-          <a href="/orgs" className="font-bold text-light underline">
-            ← Organizations
+          <a href="/home" className="font-bold text-light underline">
+            ← Home
           </a>
         }
         badge={repos ? repos.length : undefined}
@@ -224,7 +224,7 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
         {signedOut && (
           <div className="flex flex-col items-start gap-md">
             <p>Sign in to see your repositories.</p>
-            <ButtonLink href={`${API}/auth/github/login`}>Sign in with GitHub</ButtonLink>
+            <ButtonLink href="/login">Sign in</ButtonLink>
           </div>
         )}
         {error && <p className="text-danger">Could not load repositories: {error}</p>}
@@ -248,7 +248,7 @@ export default function ReposPage({ params }: { params: { orgId: string } }) {
           <div className="flex flex-col items-center gap-md py-xl text-center">
             <EmptyRow label="GitHub not connected" />
             <p className="max-w-sm text-sm text-muted">
-              Install the GitHub App so Warden can index this organization&apos;s repositories.
+              Install the GitHub App so Warden can index your repositories.
             </p>
             {isOwner && (
               <ButtonLink href={`${API}/orgs/${orgId}/github/install`}>Install GitHub App</ButtonLink>

@@ -114,18 +114,21 @@ def get_github_app_client() -> GitHubAppClient:
 
 
 def _headers(token: str, bearer: bool = False, accept: str = "application/vnd.github+json") -> dict:
-    return {
-        "Authorization": f"Bearer {token}" if bearer else f"token {token}",
+    h = {
         "Accept": accept,
         "X-GitHub-Api-Version": _API_VERSION,
         "User-Agent": "warden-ingest",
     }
+    if token:  # an empty token means an unauthenticated (public-only) request
+        h["Authorization"] = f"Bearer {token}" if bearer else f"token {token}"
+    return h
 
 
 # ------------------------------------------------- installation-scoped client
 
 class GitHubClient(Protocol):
     def list_installation_repos(self) -> list[dict]: ...
+    def get_repo(self, full_name: str) -> dict: ...
     def get_default_branch_sha(self, full_name: str, branch: str) -> str: ...
     def download_tarball(self, full_name: str, sha: str) -> bytes: ...
     def download_tarball_to(self, full_name: str, sha: str, dest: BinaryIO) -> int: ...
@@ -158,8 +161,12 @@ class HttpGitHubClient:
         clock: Callable[[], float] = time.time,
         transport: httpx.BaseTransport | None = None,
         token: str | None = None,
+        public: bool = False,
     ):
         self.installation_id = installation_id
+        # Installation-free client for public repos: no installation token is ever minted;
+        # `token` (optional no-scope PAT) is sent as-is, or no Authorization header at all.
+        self._public = public
         # A repo+permission scoped token minted by the gateway (app.mcp.token_mint). When set it
         # is used for every request instead of the installation-wide cached token.
         self._scoped_token = token
@@ -176,6 +183,8 @@ class HttpGitHubClient:
     def _installation_token(self) -> str:
         # RESIDUAL RISK: ingestion/sync/viewer still use the installation-wide token (needs the
         # installation's full repo list). Only gateway READ tools pass a scoped `token=`.
+        if self._public:
+            return self._scoped_token or ""
         if self._scoped_token:
             return self._scoped_token
         now = self._clock()
@@ -233,6 +242,11 @@ class HttpGitHubClient:
     # -- API
     def list_installation_repos(self) -> list[dict]:
         return self._paginate("/installation/repositories", key="repositories")
+
+    def get_repo(self, full_name: str) -> dict:
+        """GET /repos/{owner}/{name}. `full_name` must come from the strict URL parser."""
+        with self._client() as c:
+            return self._request(c, f"/repos/{full_name}").json()
 
     def get_default_branch_sha(self, full_name: str, branch: str) -> str:
         with self._client() as c:
@@ -431,6 +445,12 @@ class FakeGitHubClient:
             return [{"id": "*", "full_name": "*"}]
         return list(self.data["repos"])
 
+    def get_repo(self, full_name: str) -> dict:
+        for r in self.data.get("repos", []):
+            if str(r.get("full_name", "")).lower() == full_name.lower():
+                return dict(r)
+        raise GitHubError("GET", f"/repos/{full_name}", 404, "Not Found")
+
     def get_default_branch_sha(self, full_name: str, branch: str) -> str:
         try:
             return self.data["branches"][full_name][branch]
@@ -504,6 +524,13 @@ def get_github_client(installation_id: int, scoped_token: str | None = None) -> 
     if fakes_allowed():
         return FakeGitHubClient(installation_id)  # offline: scoped_token is irrelevant
     return HttpGitHubClient(installation_id, token=scoped_token)
+
+
+def get_public_client() -> GitHubClient:
+    """Installation-free, read-only client for public repos (optional GITHUB_PUBLIC_TOKEN)."""
+    if fakes_allowed():
+        return FakeGitHubClient(0)
+    return HttpGitHubClient(0, token=get_settings().github_public_token or None, public=True)
 
 
 def build_install_url(state: str) -> str | None:

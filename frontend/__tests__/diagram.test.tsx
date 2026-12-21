@@ -1,13 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
-const mm = vi.hoisted(() => ({
-  initialize: vi.fn(),
-  parse: vi.fn(async (_s: string) => true),
-  render: vi.fn(async (_id: string, _s: string) => ({ svg: "<svg data-x='1'></svg>" })),
-}));
-vi.mock("mermaid", () => ({ default: mm }));
-
 // Fake ELK: stacks children vertically, recursively, so layout is deterministic.
 vi.mock("elkjs/lib/elk.bundled.js", () => {
   type N = { id: string; width?: number; height?: number; x?: number; y?: number; children?: N[] };
@@ -52,7 +45,6 @@ class RO {
 };
 
 import DiagramPage from "../app/orgs/[orgId]/repos/[repoId]/diagram/page";
-import { MermaidDiagram } from "../components/MermaidDiagram";
 import { API } from "../lib/api";
 import * as exp from "../components/diagram/export";
 import { buildMermaid, buildModel, defaultCollapsed, effectiveCollapsed, matchSet } from "../components/diagram/model";
@@ -112,8 +104,22 @@ function setup(status: number, body: unknown, overview?: { status: number; body:
   return f;
 }
 const P = { orgId: "o1", repoId: "r1" };
+const arch = {
+  actor: { label: "Engineer" },
+  layers: [
+    { id: "api", title: "API Layer", nodes: [{ id: "routes", name: "Routes", path: "app/api/routes.py" }, { id: "svc", name: "Services", path: "app/services" }] },
+    { id: "data", title: "Data Layer", nodes: [{ id: "db", name: "Database", path: "app/db.py" }] },
+  ],
+  externals: [{ id: "gh", name: "GitHub", path: null }],
+  edges: [
+    { source: "actor", target: "routes", label: "calls", style: "solid" },
+    { source: "routes", target: "svc", label: "delegates", style: "solid" },
+    { source: "svc", target: "db", label: "persists", style: "dotted" },
+    { source: "svc", target: "gh", label: "syncs", style: "dotted" },
+  ],
+};
 const overviewOk = (o = {}) => ({
-  mermaid: "flowchart TD\n a-->b",
+  arch,
   source: "ai",
   provider: "groq",
   model: "llama",
@@ -124,44 +130,11 @@ const overviewOk = (o = {}) => ({
 });
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", RO);
-  mm.parse.mockImplementation(async () => true);
-  mm.render.mockImplementation(async () => ({ svg: "<svg data-x='1'></svg>" }));
 });
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
-});
-
-describe("MermaidDiagram", () => {
-  test("initializes strictly, parses first, renders svg", async () => {
-    render(<MermaidDiagram source="flowchart TD\n a-->b" />);
-    await waitFor(() => expect(screen.getByTestId("mermaid-svg")).toBeTruthy());
-    expect(mm.initialize).toHaveBeenCalledWith(expect.objectContaining({ startOnLoad: false, securityLevel: "strict" }));
-    expect(mm.parse.mock.invocationCallOrder[0]).toBeLessThan(mm.render.mock.invocationCallOrder[0]);
-  });
-
-  test("invalid source shows error panel with raw source, never renders", async () => {
-    mm.parse.mockImplementation(async () => {
-      throw new Error("Parse error");
-    });
-    render(<MermaidDiagram source={"flowchart TD\n <script>"} />);
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("could not be rendered");
-    expect(alert.querySelector("details pre")?.textContent).toBe("flowchart TD\n <script>");
-    expect(mm.render).not.toHaveBeenCalled();
-  });
-
-  test("render ids are unique", async () => {
-    render(
-      <>
-        <MermaidDiagram source="flowchart TD\n a-->b" />
-        <MermaidDiagram source="flowchart TD\n c-->d" />
-      </>,
-    );
-    await waitFor(() => expect(mm.render).toHaveBeenCalledTimes(2));
-    expect(mm.render.mock.calls[0][0]).not.toBe(mm.render.mock.calls[1][0]);
-  });
 });
 
 const nodeLabels = () => screen.queryAllByTestId("file-node").map((n) => n.textContent ?? "");
@@ -377,14 +350,42 @@ describe("diagram page: AI overview tab", () => {
     expect(screen.queryByTestId("file-node")).toBeNull();
   });
 
-  test("loading then ok renders mermaid, provider, cached badge, regenerate", async () => {
+  test("loading then ok renders layers, nodes, edge labels, provider, cached badge, regenerate", async () => {
     const btn = await openAi({ status: 200, body: overviewOk({ cached: true }) });
     fireEvent.click(btn);
     expect(screen.getByText("Generating overview...")).toBeTruthy();
-    await waitFor(() => expect(screen.getByTestId("mermaid-svg")).toBeTruthy());
+    await waitFor(() => expect(screen.getAllByTestId("arch-node").length).toBe(4));
+    expect(screen.getAllByTestId("layer-node").length).toBe(2);
+    expect(screen.getByText("API Layer")).toBeTruthy();
+    expect(screen.getByTestId("actor-node").textContent).toContain("Engineer");
+    expect(screen.getByText("app/api/routes.py")).toBeTruthy();
+    expect(screen.getByTestId("arch-legend").textContent).toContain("Indirect");
+    const conns = screen.getByRole("list", { name: "Connections" }).textContent ?? "";
+    expect(conns).toContain("Routes delegates Services (direct)");
+    expect(conns).toContain("Services persists Database (indirect)");
     expect(screen.getByText("groq / llama")).toBeTruthy();
     expect(screen.getByText("Cached")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Regenerate" })).toBeTruthy();
+  });
+
+  test("clicking a node opens the panel with edges; Open file only for file paths", async () => {
+    fireEvent.click(await openAi({ status: 200, body: overviewOk() }));
+    await waitFor(() => expect(screen.getAllByTestId("arch-node").length).toBe(4));
+    const node = (t: string) => screen.getAllByTestId("arch-node").find((n) => n.textContent?.includes(t))!;
+    fireEvent.click(node("Routes"));
+    const panel = await screen.findByTestId("arch-panel");
+    expect(within(panel).getByRole("button", { name: /Services/ }).textContent).toContain("delegates");
+    expect(within(panel).getByRole("button", { name: "Open file" })).toBeTruthy();
+    fireEvent.click(node("Services")); // folder path
+    await waitFor(() => expect(within(screen.getByTestId("arch-panel")).getByText("app/services")).toBeTruthy());
+    expect(within(screen.getByTestId("arch-panel")).queryByRole("button", { name: "Open file" })).toBeNull();
+    fireEvent.keyDown(screen.getByTestId("arch-canvas"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("arch-panel")).toBeNull());
+  });
+
+  test("empty arch shows the empty row", async () => {
+    fireEvent.click(await openAi({ status: 200, body: overviewOk({ arch: { actor: null, layers: [], externals: [], edges: [] } }) }));
+    expect(await screen.findByText("Nothing to draw for this repository")).toBeTruthy();
   });
 
   test("fallback note", async () => {

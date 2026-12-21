@@ -1,7 +1,8 @@
 # Warden build progress
 
-Read this first when resuming. Last updated 2026-12-16, end of Week 5. Week 5 is pushed (`98b3d0e` + `4099f1c`); check CI.
-Read the Week 5 section first.
+Read this first when resuming. Last updated 2026-12-22. Week 6 is in progress (see its section). The sign-in/home revamp
+(Google login, hidden personal workspace, paste-a-link repos, 2026-12-18) and the architecture-diagram redesign (2026-12-21/22)
+were committed and pushed together on 2026-12-22 (see "Product revamp" and "Architecture diagram redesign").
 Specs: `docs/architecture.md` (design, data model), `docs/v1-scope.md` (scope, 6-week plan),
 `CLAUDE.md` (rules, subagents, theme).
 
@@ -637,6 +638,75 @@ then PR-review evals, then the domain fix.
 - **Pushed 2026-12-17:** `5d8e3a5`, `3257815`, `d9e06a8` (origin/main at `d9e06a8`). CI for `d9e06a8` passed (green). `.codex/` and `AGENTS.md` stay untracked.
 - **Open items:** retrieval tuning (test files outrank code; your call); Week 5 gaps not verified live (repo cap and closed-PR vs real
   GitHub, sweep acting on a real stuck item); 1 of 39 baseline chat cases errored (`task-advisory-lock`, Gemini "LLM connection failed").
+
+## Product revamp: sign-in, home, paste-a-link repos (2026-12-18, UNCOMMITTED)
+Plan: `C:\Users\Raza\.claude\plans\robust-riding-beacon.md`. Decisions: repos added by link are **private per user** (no shared
+index); orgs are **hidden, not removed** (every user gets a personal workspace; `org_id` scoping untouched).
+- **Backend:** migration `0019` (users.github_id nullable + `google_sub`, `organizations.is_personal`, `repositories.source`
+  installation|public_url). Google OAuth (`services/google_oauth.py`, `/auth/google/*`, `GET /auth/providers`), `GET /me/workspace`,
+  `ensure_personal_workspace`, `POST /orgs/{org}/repos/from-url` (strict parser in `services/public_repos.py`, same 422 for private and
+  missing), installation-free public client + `client_for_repo`, caps `MAX_PUBLIC_REPOS_PER_USER` / `FROM_URL_RATE_LIMIT`. The gateway
+  refuses writes on `public_url` repos (at `execute` and `execute_approved`); PR review returns 409 for them. Setup: `docs/google-oauth-setup.md`.
+- **Frontend:** new landing `/`, `/login` (GitHub + Google), `/home` (paste-a-link bar, repo grid, skeletons, optimistic card);
+  `/orgs` redirects to `/home`; middleware protects `/home`, redirects to `/login`.
+- **Decisions to know:** no account linking between GitHub and Google (same person = two accounts); other pages still link signed-out
+  users to GitHub sign-in; the GitHub App install callback still redirects to `/orgs` (which now forwards to `/home`).
+- **Tests (run 2026-12-18):** backend 1339 passed, 13 skipped, ruff clean; frontend lint clean, 235 tests, build ok.
+- **Applied to the dev stack (2026-12-18):** dev DB migrated to **0019** (existing data intact: 1 user, 2 orgs, 1 repo, `source=installation`);
+  backend/worker/beat/migrate images rebuilt and recreated; frontend restarted. Smoke: `/me/workspace` 401 signed out, `/auth/github/login`
+  302, `/auth/google/login` 503 (no keys), `/auth/providers` = `{github: true, google: false}`.
+- **Screenshots taken (2026-12-18, `C:\Users\Raza\.warden\shots\`, script `shoot3.mjs` mocks `/me/workspace`, repos list and
+  providers with a fake cookie):** `landing.png`, `landing-mobile.png`, `login.png`, `login-error-mobile.png`, `home-empty.png`,
+  `home-loading.png`, `home-many.png`. Layout only: they do NOT prove the live flow.
+- **Not verified live:** a real GitHub sign-in through the browser; adding a real public repo by link and chatting on it; the Google
+  button's disabled state and tooltip (looked like a normal outlined button in the screenshot); card hover effect; the `/home` page on a phone;
+  Google sign-in (needs your OAuth client keys, see `docs/google-oauth-setup.md`, then
+  `docker compose up -d --force-recreate backend worker`). Set `GITHUB_PUBLIC_TOKEN` (no scopes) in `.env` before real use: unauthenticated
+  GitHub allows only 60 requests/hour.
+- **Committed and pushed 2026-12-22** together with the diagram redesign (one commit). Files: `0019_google_login_public_repos.py`, `services/google_oauth.py`,
+  `services/public_repos.py`, `tests/test_google_auth.py`, `tests/test_public_repos.py`, `docs/google-oauth-setup.md`. Untracked and not
+  ours: `.codex/`, `AGENTS.md`. Commit and push need your explicit go.
+- **Polish list (not done):**
+  1. `/home` empty state shows an orange "0" badge above the title and the header jumps when the skeleton is replaced; hide the badge at 0
+     and keep it in the skeleton.
+  2. Landing hero has an empty right half on desktop: add a product mockup or sample cited answer.
+  3. Other pages (chat, approvals, diagram) still send signed-out users to GitHub sign-in instead of `/login`; their tests expect that text.
+  4. `/login` does not redirect an already signed-in user to `/home`.
+  5. A 409 on add-by-link has no body, so the UI matches the existing repo by `full_name`.
+  6. GitHub App install callback still lands on `/orgs` (forwards to `/home`); the "Connect a private repo" link goes to the old install flow.
+  7. Visible wording still says "organization" on pages the agent did not touch (check `/orgs/[orgId]/...` headers).
+- **Next (suggested order):** (1) you test the real flow: open http://localhost:3000, paste `pallets/click`, sign in with GitHub, watch it
+  index, ask a question; report what breaks. (2) fix the polish list. (3) review pass (read-only reviewer) on auth and the write boundary,
+  since the gateway now treats `public_url` repos differently. (4) commit, then push on your go. (5) return to Week 6: strict-vs-tolerant
+  citation split, live 39-case chat re-run (about 150k tokens, needs your OK), B4b faithfulness judge, then Part C and D.
+
+## Architecture diagram redesign (2026-12-21/22)
+Plan: `C:\Users\Raza\.claude\plans\imperative-fluttering-squirrel.md`. Style reference: `gitdiagram/raza-khan0108-warden-diagram.png`
+(a gitdiagram.com render: actor on top, titled layer containers, name + file nodes, verb-labelled solid/dotted edges). Decisions: only the
+**AI overview** tab changed (the Graph tab is untouched), Cream look not the PNG's dark colours, the LLM returns structured JSON.
+- **Contract:** `OverviewOut = {arch, source ai|fallback, provider, model, cached, sha, message}`; `arch = {actor|null, layers[{id,title,nodes[{id,name,path|null}]}],
+  externals[], edges[{source,target,label,style solid|dotted}]}` (`schemas.py`: `Arch*` models, strict, `extra=forbid`). The `mermaid` field is gone.
+- **Backend** (`services/diagram_overview.py`, `PROMPT_VERSION` ov3): JSON-only system prompt, `parse_model_output(text, raw)` strips fences, 8 KB cap, schema
+  validation, minimum 10 nodes, **path grounding** (a node path must be an indexed module or a folder prefix of one, else it is nulled). One repair retry.
+  Privacy gate, token budget, cache and `agent_runs` are unchanged; the cache stores validated JSON and re-validates on read. `fallback_arch`: folder layers (big
+  folders split one level deeper, importers ordered above dependencies), up to 4 most-connected files each, aggregated cross-folder "imports" edges.
+  `MAX_OUTPUT_TOKENS` 2600, 60 files in the prompt. The old Mermaid `GET .../diagram` endpoint is still there, unused by the UI.
+- **Frontend** (`components/diagram/arch/`): React Flow + ELK. ELK places only the layer boxes (actor first, layers in order, externals last, via partitions); each
+  layer's nodes sit in a grid of at most 4 per row. Fit stops at a readable zoom (0.62) and the canvas grows to the diagram height. Hover/select highlights a
+  node's edges in orange; with more than 18 edges, labels show only for the focused node (all labels stay in a screen-reader list). Side panel with "Open file",
+  PNG/SVG export, legend. `MermaidDiagram.tsx`, the `mermaid` package, `fetchDiagram` and `DiagramOut` were removed (the Graph tab's "Copy Mermaid" button
+  only builds text and stays).
+- **Live check (dev stack, real Groq/Gemini, `warden` repo):** overview came back `source=ai`, 25 nodes, 5 layers, every path exists in git except one folder path
+  that was nulled-or-folder; screenshots of desktop, phone (before the last layout change), selected node, fallback, private-repo, budget and error states are in
+  `C:\Users\Raza\.warden\shots\` (`live-arch-*.png`, `st-*.png`; script `live_arch.mjs`, real backend, optional mocked overview). PNG and SVG export produced files.
+- **Tests:** diagram backend files 81 passed with the test DB, ruff clean; frontend lint, tsc, build clean, 234 tests passed (three full runs). The full 1349-test
+  backend suite was green before the last fallback rewrite and node-minimum change and was NOT re-run after them. `/verify` reported `local lane exited 4`
+  because its lane has no `*_test` `DATABASE_URL` (the conftest guard refuses the dev DB); not a code failure.
+- **Known gaps:** AI edges can be semantically wrong (e.g. an "includes router" edge crossing nodes) and nothing checks that; the model draws about 25 nodes where the
+  reference has about 25 but with weaker labels; the fallback is test-heavy and one layer clips on the right; phone width was not re-checked after the final
+  layout; hover dimming and the export file contents were not inspected visually; one Graph-tab test (`loading, then nodes and counts`) timed out once under full-suite
+  load and passes alone.
+- **Line endings:** many working files were CRLF while the index is LF; they were normalised to LF before this commit. Watch for it again (`git ls-files --eol`).
 
 ## Working agreements (from this project's sessions)
 - Plan mode first for anything touching the data model, auth/tenancy, or MCP gateway; wait for approval.

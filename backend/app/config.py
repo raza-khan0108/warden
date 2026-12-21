@@ -27,6 +27,17 @@ class Settings(BaseSettings):
     github_client_id: str = ""
     github_client_secret: str = ""
     github_app_slug: str = ""
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    # Must match an "Authorized redirect URI" of the Google OAuth client exactly.
+    google_redirect_uri: str = "http://localhost:8000/auth/google/callback"
+    # Optional no-scope PAT for reading public repos by URL (raises 60 -> 5000 req/h).
+    github_public_token: str = ""
+    # Repos a user may add by public URL (per user, across their workspaces) and the per-user
+    # rate limit on the from-url endpoint (requests per window).
+    max_public_repos_per_user: int = 5
+    from_url_rate_limit: int = 10
+    from_url_rate_window_seconds: int = 3600
 
     anthropic_api_key: str = ""
     anthropic_model: str = "claude-sonnet-5-5"

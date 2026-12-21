@@ -7,6 +7,12 @@ describe("shouldRedirectToLogin", () => {
   test("redirects /orgs paths without a cookie", () => {
     for (const p of ["/orgs", "/orgs/1", "/orgs/1/repos/2/diagram"]) expect(shouldRedirectToLogin(p, false)).toBe(true);
   });
+  test("protects /home paths without a cookie", () => {
+    for (const p of ["/home", "/home/x"]) expect(shouldRedirectToLogin(p, false)).toBe(true);
+    expect(shouldRedirectToLogin("/home", true)).toBe(false);
+    expect(shouldRedirectToLogin("/homepage", false)).toBe(false);
+    expect(shouldRedirectToLogin("/login", false)).toBe(false);
+  });
   test("lets through when cookie present", () => expect(shouldRedirectToLogin("/orgs/1", true)).toBe(false));
   test("ignores public and lookalike paths", () => {
     for (const p of ["/", "/orgsfoo", "/about"]) expect(shouldRedirectToLogin(p, false)).toBe(false);

@@ -15,9 +15,11 @@ from app.schemas import (
     JobOut,
     RepoConnect,
     RepoConnectOut,
+    RepoFromUrl,
     RepoOut,
     RepoUpdate,
 )
+from app.services import public_repos
 from app.services import repos as svc
 
 router = APIRouter(tags=["repos"])
@@ -53,6 +55,25 @@ def connect_repo(
     and default branch are taken from GitHub. 409 if already connected. Enqueues a `full`
     ingestion job (asynchronous: poll `GET /orgs/{org_id}/repos`)."""
     repo, job = _guard(svc.connect_repo, db, ctx.org_id, body.github_repo_id)
+    return {"repo": svc.repo_view(db, ctx.org_id, repo.id), "job": job}
+
+
+@router.post(
+    "/orgs/{org_id}/repos/from-url",
+    response_model=RepoConnectOut,
+    status_code=201,
+    summary="Add a public GitHub repository by link and start a full index",
+)
+def connect_repo_from_url(
+    body: RepoFromUrl, ctx: OrgContext = Depends(require_owner), db: Session = Depends(get_db)
+):
+    """Owner only. `url` is `https://github.com/owner/name` (also `owner/name`, `.git`,
+    `/tree/...`, `www.`); any other host, userinfo, port or scheme is 422. The repository must be
+    public: private and non-existent repositories both return the same 422 message so private
+    repository names are not revealed. The repo is stored read-only (`source=public_url`): no PR
+    reviews or write actions, no webhooks (re-index manually). 409 if already connected; 429 over
+    the per-user repository cap or the per-user rate limit. Enqueues a `full` ingestion job."""
+    repo, job = _guard(public_repos.add_public_repo, db, ctx.org_id, ctx.user.id, body.url)
     return {"repo": svc.repo_view(db, ctx.org_id, repo.id), "job": job}
 
 

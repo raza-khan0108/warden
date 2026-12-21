@@ -169,10 +169,10 @@ def test_org_isolation(db, client_for, make_user, make_org, make_repo, world):
 def test_blame_fetch_then_cache(db, client_for, world, monkeypatch):
     owner, org, repo = world
     set_fake_github_data({"blame": {f"acme/app@{SHA}:a/b.py": RANGES}})
-    from app.services import viewer
+    from app.services import repos as repos_svc
 
     calls = []
-    real = viewer.get_github_client
+    real = repos_svc.get_github_client
 
     def counting(inst):
         cl = real(inst)
@@ -180,7 +180,7 @@ def test_blame_fetch_then_cache(db, client_for, world, monkeypatch):
         cl.get_blame = lambda *a: (calls.append(a), orig(*a))[1]
         return cl
 
-    monkeypatch.setattr(viewer, "get_github_client", counting)
+    monkeypatch.setattr(repos_svc, "get_github_client", counting)
     c = client_for(owner)
     p = {"path": "a/b.py", "sha": SHA}
     r1 = c.get(url(org, repo, "blame"), params=p)

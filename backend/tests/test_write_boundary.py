@@ -22,6 +22,7 @@ APP = Path(__file__).resolve().parent.parent / "app"
 HTTP_ALLOW = {
     "services/github_app.py": "installation token exchange + read-only GraphQL blame query",
     "services/github_oauth.py": "OAuth code exchange (not a GitHub repo write)",
+    "services/google_oauth.py": "Google OAuth code exchange (not GitHub)",
     "services/llm_providers.py": "LLM provider streaming POST (not GitHub)",
     "mcp/github_tools.py": "the ONLY GitHub repo write HTTP call (HttpGitHubWriter)",
     "mcp/token_mint.py": "scoped installation-token mint (writes nothing to any repo)",

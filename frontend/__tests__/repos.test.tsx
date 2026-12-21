@@ -88,7 +88,7 @@ describe("ReposPage", () => {
     expect(document.querySelector('[data-variant="active"]')).not.toBeNull();
     expect(document.querySelector('[data-variant="failed"]')).not.toBeNull();
     expect(screen.getByText(/clone exploded/).className).toContain("text-danger");
-    expect(screen.getByRole("link", { name: /organizations/i }).getAttribute("href")).toBe("/orgs");
+    expect(screen.getByRole("link", { name: /home/i }).getAttribute("href")).toBe("/home");
   });
 
   test("maps pending and indexing to pending variant", async () => {
@@ -137,9 +137,7 @@ describe("ReposPage", () => {
     });
     page();
     expect(await screen.findByText("Sign in to see your repositories.")).toBeTruthy();
-    expect(screen.getByRole("link", { name: /sign in with github/i }).getAttribute("href")).toBe(
-      `${API}/auth/github/login`,
-    );
+    expect(screen.getByRole("link", { name: /sign in/i }).getAttribute("href")).toBe("/login");
   });
 
   test("server error shows error text", async () => {

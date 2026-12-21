@@ -15,7 +15,12 @@ from sqlalchemy.orm import Session
 
 from app.models import Chunk, Document, IngestionJob, Repository
 from app.services import tenancy
-from app.services.github_app import GitHubClient, GitHubError, get_github_client
+from app.services.github_app import (
+    GitHubClient,
+    GitHubError,
+    get_github_client,
+    get_public_client,
+)
 from app.services.jobs import enqueue_job, reap_stuck_jobs
 
 log = logging.getLogger(__name__)
@@ -58,6 +63,19 @@ def client_for_org(db: Session, org_id: uuid.UUID) -> GitHubClient:
     if integ is None:
         raise RepoError(409, "GitHub is not connected for this organization; install the app first")
     return get_github_client(int(integ.installation_id))
+
+
+def client_for_repo(db: Session, org_id: uuid.UUID, repo: Repository) -> GitHubClient:
+    """The one place that picks a GitHub client for a repository.
+
+    public_url repos use the installation-free public client (never an installation token);
+    installation repos use their org's installation. Raises RepoError(409) if the latter has none.
+    """
+    if repo.org_id != org_id:  # defensive: never mix a repo with another org's integration
+        raise RepoError(404, "Repository not found")
+    if repo.source == "public_url":
+        return get_public_client()
+    return client_for_org(db, org_id)
 
 
 def list_github_repos(db: Session, org_id: uuid.UUID) -> list[dict[str, Any]]:
@@ -149,7 +167,7 @@ def trigger_ingest(db: Session, org_id: uuid.UUID, repo_id: uuid.UUID, kind: str
     repo = get_repo(db, org_id, repo_id)
     if has_active_job(db, org_id, repo.id):
         raise RepoError(409, "An ingestion job is already queued or running for this repository")
-    if kind == "full":
+    if kind == "full" and repo.source == "installation":
         refresh_privacy(db, org_id, repo)
     return enqueue(db, org_id, repo.id, kind)
 
@@ -240,7 +258,7 @@ def list_repos(db: Session, org_id: uuid.UUID) -> list[dict[str, Any]]:
         {
             "id": r.id, "github_repo_id": r.github_repo_id, "full_name": r.full_name,
             "default_branch": r.default_branch, "index_status": r.index_status,
-            "last_indexed_sha": r.last_indexed_sha, "is_private": r.is_private,
+            "last_indexed_sha": r.last_indexed_sha, "is_private": r.is_private, "source": r.source,
             "access_status": r.access_status,
             "auto_review_prs": r.auto_review_prs,
             "document_count": doc_counts.get(r.id, 0), "chunk_count": chunk_counts.get(r.id, 0),

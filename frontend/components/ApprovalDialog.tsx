@@ -42,7 +42,7 @@ function FindingRow({ f }: { f: Finding }) {
 
 function errorFor(status: number): string {
   if (status === 409) return "This request was already decided or has expired. Refresh the list to see its state.";
-  if (status === 403) return "Only the organization owner can approve or reject.";
+  if (status === 403) return "Only the workspace owner can approve or reject.";
   if (status === 404) return "This request no longer exists.";
   return `Something went wrong (${status}).`;
 }

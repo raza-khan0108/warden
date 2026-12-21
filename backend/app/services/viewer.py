@@ -10,9 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.models import BlameCache, Document, Integration, Repository
+from app.models import BlameCache, Document, Repository
 from app.services.chunking import language_for
-from app.services.github_app import GitHubError, get_github_client
+from app.services.github_app import GitHubError
+from app.services.repos import RepoError, client_for_repo
 
 log = logging.getLogger(__name__)
 
@@ -116,15 +117,12 @@ def get_blame(
     if cached is not None:
         return {"path": path, "sha": sha, "ranges": cached, "cached": True}
 
-    inst = db.scalar(
-        select(Integration.installation_id).where(
-            Integration.org_id == org_id, Integration.type == "github"
-        )
-    )
-    if inst is None:
-        raise ViewerError(409, "Organization has no GitHub integration")
     try:
-        ranges = get_github_client(int(inst)).get_blame(repo.full_name, sha, path)
+        client = client_for_repo(db, org_id, repo)
+    except RepoError as e:
+        raise ViewerError(e.status_code, e.detail) from None
+    try:
+        ranges = client.get_blame(repo.full_name, sha, path)
     except GitHubError as e:
         log.warning("blame fetch failed repo=%s status=%s", repo.id, e.status)
         raise ViewerError(502, "Could not fetch blame from GitHub") from None

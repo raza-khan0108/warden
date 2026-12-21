@@ -1,9 +1,10 @@
 """Pydantic request/response schemas for the Warden HTTP API."""
+import re
 import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models import Role
 
@@ -12,10 +13,23 @@ class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    github_id: int
+    github_id: int | None = None
     login: str
     email: str | None = None
     avatar_url: str | None = None
+
+
+class ProvidersOut(BaseModel):
+    """Which sign-in providers are configured on this server."""
+
+    github: bool
+    google: bool
+
+
+class WorkspaceOut(BaseModel):
+    """The caller's personal workspace (the org that holds their repositories)."""
+
+    org_id: uuid.UUID
 
 
 class OrgCreate(BaseModel):
@@ -96,6 +110,11 @@ class RepoOut(BaseModel):
     default_branch: str
     index_status: str = Field(description="pending | indexing | ready | failed")
     last_indexed_sha: str | None = None
+    source: str = Field(
+        default="installation",
+        description="installation = via the GitHub App; public_url = added by pasting a public "
+        "repo link (read-only: no PR reviews or write actions)",
+    )
     access_status: str = Field(
         default="active",
         description="active | suspended | revoked | removed: whether GitHub still grants access; "
@@ -151,6 +170,13 @@ class PrReviewOut(BaseModel):
     skip_reason: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class RepoFromUrl(BaseModel):
+    url: str = Field(
+        min_length=1, max_length=300,
+        description="A public GitHub repo: https://github.com/owner/name or owner/name",
+    )
 
 
 class RepoConnectOut(BaseModel):
@@ -365,8 +391,101 @@ class GraphStatusOut(BaseModel):
     max_limit: int
 
 
+_ARCH_ID = r"^[A-Za-z][A-Za-z0-9_]{0,30}$"
+_ARCH_TEXT = re.compile(r"^[A-Za-z0-9 ./_,&'+\-]*$")
+
+
+def _arch_text(v: str) -> str:
+    if not _ARCH_TEXT.match(v) or not v.strip():
+        raise ValueError("text may only use letters, digits, space and . / _ - + , & '")
+    return v.strip()
+
+
+class ArchActor(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    label: str = Field(max_length=40, description="Who or what starts the flow, e.g. Engineer")
+
+    _v = field_validator("label")(_arch_text)
+
+
+class ArchNode(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str = Field(pattern=_ARCH_ID)
+    name: str = Field(max_length=40, description="Plain-English component name")
+    path: str | None = Field(
+        default=None,
+        max_length=300,
+        description="Indexed file or folder this component maps to; null when unknown",
+    )
+
+    _v = field_validator("name")(_arch_text)
+
+
+class ArchLayer(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str = Field(pattern=_ARCH_ID)
+    title: str = Field(max_length=40)
+    nodes: list[ArchNode]
+
+    _v = field_validator("title")(_arch_text)
+
+
+class ArchEdge(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    source: str = Field(description="Node id, or the reserved id `actor`")
+    target: str = Field(description="Node id")
+    label: str = Field(max_length=24, description="One to three words, e.g. queues review")
+    style: Literal["solid", "dotted"] = Field(description="solid = direct, dotted = indirect")
+
+    _v = field_validator("label")(_arch_text)
+
+    @field_validator("label")
+    @classmethod
+    def _words(cls, v: str) -> str:
+        if not 1 <= len(v.split()) <= 3:
+            raise ValueError("label must be 1 to 3 words")
+        return v
+
+
+class Arch(BaseModel):
+    """Layered architecture diagram. Always validated server-side; paths are grounded."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    actor: ArchActor | None = None
+    layers: list[ArchLayer]
+    externals: list[ArchNode] = Field(default_factory=list)
+    edges: list[ArchEdge] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check(self) -> "Arch":
+        if len(self.layers) > 7:
+            raise ValueError("too many layers")
+        if len(self.externals) > 3:
+            raise ValueError("too many externals")
+        if len(self.edges) > 40:
+            raise ValueError("too many edges")
+        nodes = [n for layer in self.layers for n in layer.nodes] + list(self.externals)
+        if len(nodes) > 30:
+            raise ValueError("too many nodes")
+        ids = [n.id for n in nodes] + [layer.id for layer in self.layers]
+        if len(set(ids)) != len(ids) or "actor" in ids:
+            raise ValueError("ids must be unique and not 'actor'")
+        node_ids = {n.id for n in nodes}
+        seen: set[tuple[str, str]] = set()
+        for e in self.edges:
+            ok_src = e.source in node_ids or (e.source == "actor" and self.actor is not None)
+            if not ok_src or e.target not in node_ids:
+                raise ValueError("edge endpoint is not declared")
+            if e.source == e.target:
+                raise ValueError("self edge")
+            if (e.source, e.target) in seen:
+                raise ValueError("duplicate edge")
+            seen.add((e.source, e.target))
+        return self
+
+
 class OverviewOut(BaseModel):
-    mermaid: str = Field(description="Validated Mermaid flowchart (never raw model text)")
+    arch: Arch = Field(description="Validated architecture diagram (never raw model text)")
     source: Literal["ai", "fallback"]
     provider: str | None = None
     model: str | None = None

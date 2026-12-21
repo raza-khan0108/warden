@@ -5,7 +5,11 @@ questions with citations, review PRs, and propose actions that need
 human approval.
 
 ## In scope
-- GitHub login, orgs, roles (owner/member), GitHub App install
+- GitHub or Google login; each user gets a hidden personal workspace (orgs
+  and roles exist in the backend but are not shown; teams/invites are
+  deferred past V1)
+- Add a public repo by pasting its GitHub link (read-only, private to the
+  user); GitHub App install for private repos, PR review and approved writes
 - Ingestion: code, docs, issues, PRs — background jobs, incremental
   updates via webhooks
 - Hybrid search (pgvector + Postgres full-text), code-aware chunking

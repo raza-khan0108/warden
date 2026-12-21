@@ -108,7 +108,7 @@ export default function DiagramPage({ params }: { params: { orgId: string; repoI
       />
       <Panel>
         <SegmentedControl options={TABS} value={tab} onChange={(v) => setTab(v as Tab)} label="Diagram view" tone="light" />
-        {tab === "ai" && <AiOverview orgId={orgId} repoId={repoId} />}
+        {tab === "ai" && <AiOverview orgId={orgId} repoId={repoId} repoName={repoName ?? undefined} />}
         {tab === "graph" && (
           <>
             {!data && !err && view !== "failed" && (

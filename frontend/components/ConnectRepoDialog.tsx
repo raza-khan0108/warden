@@ -117,7 +117,7 @@ export function ConnectRepoDialog({
         )}
         {notConnected && (
           <div className="flex flex-col items-start gap-sm">
-            <p className="text-sm">GitHub is not connected for this organization.</p>
+            <p className="text-sm">GitHub is not connected for your workspace.</p>
             <ButtonLink href={`${API}/orgs/${orgId}/github/install`}>Install GitHub App</ButtonLink>
           </div>
         )}

@@ -42,7 +42,11 @@ def review_pull(
     try:
         repo = repo_svc.get_repo(db, ctx.org_id, repo_id)
         repo_svc.ensure_active(db, ctx.org_id, repo_id)
-        client = repo_svc.client_for_org(db, ctx.org_id)
+        if repo.source != "installation":
+            raise repo_svc.RepoError(
+                409, "PR reviews need the GitHub App; this repository was added by link"
+            )
+        client = repo_svc.client_for_repo(db, ctx.org_id, repo)
     except repo_svc.RepoError as e:
         raise HTTPException(e.status_code, e.detail) from None
     try:

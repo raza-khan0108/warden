@@ -45,7 +45,7 @@ export function RepoCard({
       data-testid="repo-card"
       data-highlight={highlight ? "true" : undefined}
       className={
-        "flex h-full flex-col gap-md rounded-card bg-bg-card p-lg text-ink outline outline-[3px] outline-offset-2 transition-[outline-color] duration-700 motion-reduce:transition-none " +
+        "flex h-full flex-col gap-md rounded-card bg-bg-card p-lg text-ink outline outline-[3px] outline-offset-2 transition-[outline-color,transform] duration-300 hover:outline-accent motion-safe:hover:-translate-y-0.5 motion-reduce:transition-none " +
         (highlight ? "outline-accent" : "outline-transparent")
       }
     >

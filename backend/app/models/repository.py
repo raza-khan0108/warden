@@ -21,6 +21,10 @@ INDEX_STATUSES = ("pending", "indexing", "ready", "failed")
 # removed = dropped from the installation, revoked = installation deleted, suspended = GitHub
 # suspended the installation. Documents are kept; only `active` repos may be indexed or written to.
 ACCESS_STATUSES = ("active", "suspended", "revoked", "removed")
+# installation = connected through the org's GitHub App installation (may be written to after
+# approval). public_url = added by pasting a public repo link: read-only, no installation, no
+# webhooks, never a target of write tools.
+REPO_SOURCES = ("installation", "public_url")
 
 
 class Repository(IdMixin, TimestampMixin, Base):
@@ -32,6 +36,10 @@ class Repository(IdMixin, TimestampMixin, Base):
         CheckConstraint(
             "access_status IN (" + ", ".join(repr(a) for a in ACCESS_STATUSES) + ")",
             name="ck_repositories_access_status",
+        ),
+        CheckConstraint(
+            "source IN (" + ", ".join(repr(a) for a in REPO_SOURCES) + ")",
+            name="ck_repositories_source",
         ),
     )
 
@@ -51,6 +59,9 @@ class Repository(IdMixin, TimestampMixin, Base):
     )
     access_status: Mapped[str] = mapped_column(
         default="active", server_default=text("'active'")
+    )
+    source: Mapped[str] = mapped_column(
+        default="installation", server_default=text("'installation'")
     )
     # Opt-in: webhook-triggered PR reviews spend model quota, so they are off by default.
     auto_review_prs: Mapped[bool] = mapped_column(

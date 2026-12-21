@@ -225,6 +225,18 @@ def execute(
         )
     )
     integ = tenancy.get_integration(db, org_id, "github")
+    if (
+        repo is not None
+        and repo.source != "installation"
+        and (t.risk != "read" or pol.requires_approval)
+    ):
+        # Repos added by public link have no installation behind them: never a write target.
+        row.repository_id = repo.id
+        row.risk = pol.risk
+        row.error = "write actions are not available for repositories added by link"
+        if _insert_call(db, row) is None:
+            return _replayed(db, org_id, actor, key)
+        return _finish_denied(db, org_id, row, tool_name, actor, row.error)
     if repo is None or integ is None:
         row.error = "repository is not connected to this organization"
         if _insert_call(db, row) is None:
@@ -368,6 +380,8 @@ def execute_approved(
         integ = tenancy.get_integration(db, org_id, "github")
         if repo is None or integ is None or repo.full_name != row.args.get("repo"):
             raise RuntimeError("repository no longer connected to this organization")
+        if t.risk != "read" and repo.source != "installation":
+            raise _Refused("write actions are not available for repositories added by link")
         # B1: the stored call must still be exactly what was requested AND what was approved.
         expected = call_digest(row.tool, repo.full_name, integ.installation_id, row.args)
         if not (digests_equal(row.args_sha256, expected)

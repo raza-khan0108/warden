@@ -41,7 +41,9 @@ presentation only, NOT an app colour.
 Shared components live in `frontend/components/`: `DarkHeader`,
 `SegmentedControl`, `Pill` (pending | active | owner | member), `AvatarChip`,
 `ListRow`, `EmptyRow`, `Panel`, `Button` / `ButtonLink`,
-`Dialog` (modal), `CreateOrgDialog`.
+`Dialog` (modal), `RepoCard`, `RepoUrlForm` (paste-a-link bar), `RepoGridSkeleton`,
+`LoginForm`. `CreateOrgDialog` still exists but is unlinked: users get a hidden
+personal workspace (see `docs/architecture.md`), and the UI does not say "organization".
 
 Layout and form patterns:
 - Full-bleed shell: `DarkHeader` and `Panel` span the full viewport width

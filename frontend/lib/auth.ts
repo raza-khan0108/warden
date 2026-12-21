@@ -1,7 +1,9 @@
 export const SESSION_COOKIE = "warden_session";
 
-/** Pure redirect decision for the middleware: true when an /orgs/** request has no session cookie. */
+const PROTECTED = ["/orgs", "/home"];
+
+/** Pure redirect decision for the middleware: true when a protected request has no session cookie. */
 export function shouldRedirectToLogin(pathname: string, hasSessionCookie: boolean): boolean {
-  const protectedPath = pathname === "/orgs" || pathname.startsWith("/orgs/");
+  const protectedPath = PROTECTED.some((p) => pathname === p || pathname.startsWith(`${p}/`));
   return protectedPath && !hasSessionCookie;
 }

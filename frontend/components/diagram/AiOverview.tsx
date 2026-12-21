@@ -1,12 +1,19 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
 import { fetchOverview, ViewerError, type OverviewOut } from "../../lib/viewer";
 import { Button } from "../Button";
 import { EmptyRow } from "../EmptyRow";
-import { MermaidDiagram } from "../MermaidDiagram";
 import { Pill } from "../Pill";
+import { Skeleton } from "../Skeleton";
 import { Spinner } from "../Spinner";
+
+// React Flow + ELK are heavy: load them client-side only, like the Graph tab.
+const ArchDiagram = dynamic(() => import("./arch/ArchDiagram"), {
+  ssr: false,
+  loading: () => <Skeleton className="h-[75vh] min-h-[460px] w-full" />,
+});
 
 type State =
   | { kind: "idle" }
@@ -16,7 +23,7 @@ type State =
   | { kind: "budget"; message: string }
   | { kind: "error"; message: string };
 
-export function AiOverview({ orgId, repoId }: { orgId: string; repoId: string }) {
+export function AiOverview({ orgId, repoId, repoName }: { orgId: string; repoId: string; repoName?: string }) {
   const [state, setState] = useState<State>({ kind: "idle" });
   const ac = useRef<AbortController | null>(null);
   useEffect(() => () => ac.current?.abort(), []);
@@ -45,7 +52,7 @@ export function AiOverview({ orgId, repoId }: { orgId: string; repoId: string })
         <div className="flex flex-col items-start gap-md rounded-card bg-bg-card p-lg">
           <h2 className="text-lg font-bold tracking-tight">AI overview</h2>
           <p className="max-w-xl text-sm text-muted">
-            Summarises the repository into a handful of components using a language model. It is
+            Summarises the repository into layers and components using a language model. It is
             AI-generated and may be wrong, so check it against the Graph tab.
           </p>
           <Button type="button" onClick={run}>
@@ -110,8 +117,8 @@ export function AiOverview({ orgId, repoId }: { orgId: string; repoId: string })
           )}
           {state.data.message && <p className="text-sm text-muted">{state.data.message}</p>}
           <p className="text-xs text-muted">AI-generated, check against the graph.</p>
-          {state.data.mermaid.trim() ? (
-            <MermaidDiagram source={state.data.mermaid} />
+          {state.data.arch.layers.length > 0 || state.data.arch.externals.length > 0 ? (
+            <ArchDiagram arch={state.data.arch} orgId={orgId} repoId={repoId} repoName={repoName} sha={state.data.sha} />
           ) : (
             <EmptyRow label="Nothing to draw for this repository" />
           )}

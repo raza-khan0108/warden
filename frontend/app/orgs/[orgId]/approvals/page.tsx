@@ -139,7 +139,7 @@ export default function ApprovalsPage({ params }: { params: { orgId: string } })
           <div className="flex flex-col items-center gap-md py-xl text-center" data-testid="owner-only">
             <EmptyRow label="Owner only" />
             <p className="max-w-sm text-sm text-muted">
-              Only the organization owner can review and approve actions. Ask an owner to approve pending requests.
+              Only the workspace owner can review and approve actions. Ask an owner to approve pending requests.
             </p>
           </div>
         )}

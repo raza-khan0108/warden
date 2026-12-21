@@ -20,10 +20,10 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Chunk, Document, Integration, Repository
+from app.models import Chunk, Document, Repository
 from app.services import chunking
 from app.services.embeddings import Embedder, get_embedder
-from app.services.github_app import GitHubClient, get_github_client
+from app.services.github_app import GitHubClient
 
 log = logging.getLogger(__name__)
 
@@ -61,15 +61,14 @@ def _require_active(repo: Repository) -> None:
         )
 
 
-def _client_for(db: Session, org_id: uuid.UUID) -> GitHubClient:
-    inst = db.scalar(
-        select(Integration.installation_id).where(
-            Integration.org_id == org_id, Integration.type == "github"
-        )
-    )
-    if inst is None:
-        raise IngestError("organization has no GitHub integration")
-    return get_github_client(int(inst))
+def _client_for(db: Session, org_id: uuid.UUID, repo: Repository) -> GitHubClient:
+    """Per-repo client choice lives in repos.client_for_repo (public_url -> public client)."""
+    from app.services.repos import RepoError, client_for_repo  # local: repos imports jobs
+
+    try:
+        return client_for_repo(db, org_id, repo)
+    except RepoError:
+        raise IngestError("organization has no GitHub integration") from None
 
 
 def _set_status(db: Session, org_id: uuid.UUID, repo: Repository, status: str,
@@ -94,7 +93,24 @@ def refresh_github_privacy(db: Session, org_id: uuid.UUID, repo: Repository,
     github_private flips; is_private is left alone so an owner's force-private survives and a
     repo never silently becomes public. Failures are logged and ignored (flags stay as they
     are, which is the fail-closed state).
+
+    public_url repos have no installation: GET /repos/{owner}/{name} through the public client;
+    if it is no longer public, indexing is refused.
     """
+    if repo.source == "public_url":
+        try:
+            data = client.get_repo(repo.full_name)
+        except Exception as exc:  # noqa: BLE001 - the download will surface a real failure
+            log.warning("public refresh failed for repo %s: %s", repo.id, type(exc).__name__)
+            return
+        if data.get("private") is not False:
+            db.execute(
+                update(Repository).where(Repository.id == repo.id, Repository.org_id == org_id)
+                .values(github_private=True, is_private=True)
+            )
+            db.commit()
+            raise IngestError("repository is no longer public; it cannot be indexed by link")
+        return
     try:
         match = next(
             (r for r in client.list_installation_repos()
@@ -308,7 +324,7 @@ def ingest_repo(
     _require_active(repo)
     _set_status(db, org_id, repo, "indexing")
     try:
-        client = client or _client_for(db, org_id)
+        client = client or _client_for(db, org_id, repo)
         embedder = embedder or get_embedder()
         refresh_github_privacy(db, org_id, repo, client)
         sha = sha or client.get_default_branch_sha(repo.full_name, repo.default_branch)
@@ -521,7 +537,7 @@ def ingest_issues_prs(
 ) -> dict[str, Any]:
     repo = _get_repo(db, org_id, repository_id)
     _require_active(repo)
-    client = client or _client_for(db, org_id)
+    client = client or _client_for(db, org_id, repo)
     embedder = embedder or get_embedder()
     refresh_github_privacy(db, org_id, repo, client)
     stale = _stale_document_ids(db, org_id, repo.id, embedder)

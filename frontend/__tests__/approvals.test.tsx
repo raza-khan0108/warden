@@ -155,7 +155,7 @@ describe("ApprovalsPage", () => {
     setup({ [`GET ${API}/orgs`]: r(200, [{ id: "o1", name: "Acme", role: "member" }]), [`GET ${B}?status=pending`]: r(403) });
     page();
     expect(await screen.findByTestId("owner-only")).toBeTruthy();
-    expect(screen.getByText(/Only the organization owner/)).toBeTruthy();
+    expect(screen.getByText(/Only the workspace owner/)).toBeTruthy();
     expect(screen.queryByRole("tablist")).toBeNull();
   });
 

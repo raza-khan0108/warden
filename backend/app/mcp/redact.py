@@ -101,7 +101,8 @@ def register_configured_secrets() -> None:
 def _configured_secrets() -> list[str]:
     s = get_settings()
     vals = [
-        s.secret_key, s.github_webhook_secret, s.github_client_secret, s.anthropic_api_key,
+        s.secret_key, s.github_webhook_secret, s.github_client_secret, s.google_client_secret,
+        s.github_public_token, s.anthropic_api_key,
         s.groq_api_key, s.gemini_api_key, s.voyage_api_key, s.langfuse_secret_key,
         s.app_db_password,
     ]

@@ -102,7 +102,8 @@ def create_overview(
     ctx: OrgContext = Depends(org_context),
     db: Session = Depends(get_db),
 ) -> OverviewOut:
-    """Generate (or serve from cache) an AI architecture overview as validated Mermaid.
+    """Generate (or serve from cache) an AI architecture overview as a validated JSON
+    diagram (`arch`: actor, layers, externals, edges).
 
     Goes through the LLM router and its privacy gate: private repositories are only sent to
     local or paid no-training providers (409 with the fix otherwise). Counts toward the org's

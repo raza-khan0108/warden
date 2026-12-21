@@ -21,6 +21,7 @@ export type RepoOut = {
   index_status: IndexStatus;
   last_indexed_sha: string | null;
   auto_review_prs?: boolean;
+  source?: "installation" | "public_url";
   document_count: number;
   chunk_count: number;
   last_job: JobSummary | null;

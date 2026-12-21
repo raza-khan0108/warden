@@ -1,4 +1,6 @@
 """Org and membership business logic. Every query filters on org_id."""
+import re
+import secrets
 import uuid
 
 from sqlalchemy import delete, func, select
@@ -27,6 +29,54 @@ def create_org(db: Session, user: User, name: str, slug: str) -> Organization:
         db.rollback()
         raise OrgError(409, "Slug already in use") from None
     return org
+
+
+def _slug_base(user: User) -> str:
+    raw = user.login or (user.email or "").split("@")[0] or "user"
+    base = re.sub(r"[^a-z0-9]+", "-", raw.lower()).strip("-")[:30].strip("-")
+    return base or "user"
+
+
+def get_personal_workspace(db: Session, user_id: uuid.UUID) -> Organization | None:
+    """The user's personal workspace, reached only through their own owner membership."""
+    return db.scalar(
+        select(Organization)
+        .join(Membership, Membership.org_id == Organization.id)
+        .where(
+            Membership.user_id == user_id,
+            Membership.role == Role.owner,
+            Organization.is_personal.is_(True),
+        )
+        .order_by(Organization.created_at)
+        .limit(1)
+    )
+
+
+def ensure_personal_workspace(db: Session, user: User) -> Organization:
+    """Idempotent: return the user's personal workspace, creating org + owner membership in one
+    transaction on first use. Concurrent first logins are serialized by locking the user row."""
+    db.execute(select(User.id).where(User.id == user.id).with_for_update()).all()
+    existing = get_personal_workspace(db, user.id)
+    if existing is not None:
+        db.commit()
+        return existing
+    base = _slug_base(user)
+    slug = base
+    for _ in range(8):
+        try:
+            with db.begin_nested():
+                org = Organization(
+                    name=f"{user.login or base}'s workspace", slug=slug, is_personal=True
+                )
+                db.add(org)
+                db.flush()
+                db.add(Membership(user_id=user.id, org_id=org.id, role=Role.owner))
+            db.commit()
+            return org
+        except IntegrityError:
+            slug = f"{base}-{secrets.token_hex(3)}"
+    db.rollback()
+    raise OrgError(500, "Could not allocate a workspace")
 
 
 def list_orgs_with_role(db: Session, user_id: uuid.UUID) -> list[tuple[Organization, Role]]:

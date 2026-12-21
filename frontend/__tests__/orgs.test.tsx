@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import OrgsPage from "../app/orgs/page";
+import { OrgsList as OrgsPage } from "../components/OrgsList";
 import { API } from "../lib/api";
 
 function mockFetch(res: { ok: boolean; status?: number; body?: unknown }) {
@@ -60,8 +60,8 @@ describe("OrgsPage", () => {
     mockFetch({ ok: false, status: 401 });
     render(<OrgsPage />);
     expect(await screen.findByText("Sign in to see your organizations.")).toBeTruthy();
-    const link = screen.getByRole("link", { name: /sign in with github/i });
-    expect(link.getAttribute("href")).toBe(`${API}/auth/github/login`);
+    const link = screen.getByRole("link", { name: /sign in/i });
+    expect(link.getAttribute("href")).toBe("/login");
     expect(screen.queryByText(/401/)).toBeNull();
     expect(screen.queryByText("Create organization")).toBeNull();
   });

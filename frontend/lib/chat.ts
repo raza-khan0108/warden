@@ -337,7 +337,7 @@ export function describeChatError(
       return {
         kind: "budget",
         title: "Token budget used up",
-        message: t ? `Your organization's token budget is used up. It resets ${t}.` : "Your organization's token budget is used up. Try again after it resets.",
+        message: t ? `Your token budget is used up. It resets ${t}.` : "Your organization's token budget is used up. Try again after it resets.",
         retryable: false,
       };
     }
@@ -345,7 +345,7 @@ export function describeChatError(
       return {
         kind: "no_provider",
         title: "No model provider configured",
-        message: "Configure a model provider for this organization to start chatting.",
+        message: "Configure a model provider for your workspace to start chatting.",
         retryable: false,
       };
     case "providers_unavailable":

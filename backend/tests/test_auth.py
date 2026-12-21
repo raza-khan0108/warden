@@ -23,7 +23,7 @@ def test_full_fake_login_flow(db, client):
     state = _start(client)
     r = client.get("/auth/github/callback", params={"code": "fake:77:octo", "state": state})
     assert r.status_code == 302
-    assert r.headers["location"].endswith("/orgs")
+    assert r.headers["location"].endswith("/home")
     assert COOKIE_NAME in client.cookies
     me = client.get("/me")
     assert me.status_code == 200

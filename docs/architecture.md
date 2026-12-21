@@ -44,17 +44,36 @@ Tracing: Langfuse / OpenTelemetry
   `local` or `paid_no_training` providers).
 - Retrieval is hybrid: pgvector cosine plus code-aware full text
   (`code_tsv`), fused with RRF (k=10, FTS weight 0.75).
+- **Sign-in: GitHub or Google** (migration 0019). `users.github_id` and
+  `users.google_sub` are both nullable, with a CHECK that at least one is set.
+  Google identity is the stable `sub`; its email is stored only when
+  `email_verified`. Accounts are NOT linked across providers in V1 (no
+  email-based auto-link, to avoid takeover through an unverified email).
+- **Personal workspace; orgs are hidden, not removed.** Every user gets one
+  `organizations` row (`is_personal=true`) with an owner membership on first
+  login (`services/orgs.ensure_personal_workspace`, idempotent). The UI never
+  says "organization"; `org_id` scoping is unchanged everywhere. Teams
+  (inviting members) are deferred past V1.
+- **Repos by link.** `repositories.source` is `installation` or `public_url`.
+  `POST /orgs/{org}/repos/from-url` parses `github.com/owner/name` strictly
+  (`services/public_repos.py`), checks the repo is public through an
+  installation-free client (`HttpGitHubClient(public=True)`, optional
+  `GITHUB_PUBLIC_TOKEN` for the rate limit), and stores it private to that
+  user's workspace: no index is shared across users. `client_for_repo` picks the
+  client per repo. `public_url` repos have no webhooks (manual re-index) and the
+  gateway refuses every write tool for them; PR review needs the GitHub App.
+  Limits: `MAX_PUBLIC_REPOS_PER_USER`, `FROM_URL_RATE_LIMIT`.
 
 ## Data model
 
 **Tenancy**
-- `organizations`
-- `users`
+- `organizations(is_personal)`: one personal workspace per user
+- `users(github_id?, google_sub?)`
 - `memberships(user_id, org_id, role)`
 - `integrations(org_id, type, installation_id, encrypted_creds)`
 
 **Content**
-- `repositories(org_id, last_indexed_sha, index_status)`
+- `repositories(org_id, source, last_indexed_sha, index_status)`
 - `documents(org_id, repository_id, source_type, path, url, commit_sha, content_hash, version, content)`
 - `chunks(org_id, document_id, text, symbol, start_line, end_line, embedding, tsv, embedding_model, metadata)`
 

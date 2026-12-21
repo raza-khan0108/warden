@@ -22,16 +22,6 @@ export type BlameRange = {
 
 export type BlameOut = { path: string; sha: string; ranges: BlameRange[]; cached: boolean };
 
-export type DiagramOut = {
-  mermaid: string;
-  nodes: number;
-  edges: number;
-  truncated: boolean;
-  sha: string;
-  run_id: string;
-  message?: string | null;
-};
-
 export type GraphDefinition = { name: string; kind: string; start_line: number; end_line: number };
 export type GraphNodeOut = {
   id: string;
@@ -58,8 +48,19 @@ export type GraphOut = {
   folders: GraphFolderOut[];
 };
 
+export type ArchNodeOut = { id: string; name: string; path: string | null };
+export type ArchLayerOut = { id: string; title: string; nodes: ArchNodeOut[] };
+export type ArchEdgeOut = { source: string; target: string; label: string; style: "solid" | "dotted" };
+/** Layered architecture diagram. An edge source may be the reserved id "actor" when `actor` is set. */
+export type ArchOut = {
+  actor: { label: string } | null;
+  layers: ArchLayerOut[];
+  externals: ArchNodeOut[];
+  edges: ArchEdgeOut[];
+};
+
 export type OverviewOut = {
-  mermaid: string;
+  arch: ArchOut;
   source: "ai" | "fallback";
   provider: string | null;
   model: string | null;
@@ -131,9 +132,6 @@ export const fetchFile = (orgId: string, repoId: string, path: string, sha: stri
 
 export const fetchBlame = (orgId: string, repoId: string, path: string, sha: string, signal?: AbortSignal) =>
   getJson<BlameOut>(`${API}/orgs/${orgId}/repos/${repoId}/blame?${q(path, sha)}`, signal);
-
-export const fetchDiagram = (orgId: string, repoId: string, signal?: AbortSignal) =>
-  getJson<DiagramOut>(`${API}/orgs/${orgId}/repos/${repoId}/diagram`, signal);
 
 export type GraphStatus = "building" | "ready" | "failed";
 export type GraphResponse = {

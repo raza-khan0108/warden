@@ -42,7 +42,9 @@ def _connected_repos(db: Session, github_repo_id: int) -> list[Repository]:
     return list(
         db.scalars(
             select(Repository).where(
-                Repository.github_repo_id == github_repo_id, Repository.access_status == "active"
+                Repository.github_repo_id == github_repo_id,
+                Repository.access_status == "active",
+                Repository.source == "installation",  # public_url repos have no webhooks
             )
         )
     )
@@ -181,7 +183,7 @@ def handle_push(db: Session, payload: dict[str, Any], delivery_id: str | None = 
             changed, removed = _final_state(commits_l)
         elif isinstance(before, str) and before != ZERO_SHA:
             try:
-                client = repo_svc.client_for_org(db, repo.org_id)
+                client = repo_svc.client_for_repo(db, repo.org_id, repo)
                 changed, removed = _from_compare(client.compare(repo.full_name, before, after))
             except (GitHubError, repo_svc.RepoError, KeyError, TypeError) as exc:
                 log.warning("push compare failed for repo %s: %s", repo.id, exc)
